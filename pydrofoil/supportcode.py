@@ -1064,6 +1064,10 @@ def undefined_int(machine, _):
     return Integer.fromint(0)
 
 
+def undefined_range(machine, low, high):
+    return low
+
+
 @unwrap("i")
 @purefunction
 def pow2(machine, x):

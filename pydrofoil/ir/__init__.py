@@ -332,6 +332,22 @@ class SSABuilder(object):
     def _build_block(self, block, ssablock):
         for index, op in enumerate(block):
             if isinstance(op, parse.LocalVarDeclaration):
+                if op.value is not None and not isinstance(
+                    op.value, parse.OperationExpr
+                ):
+                    # initialization with a plain expression. newer Sail
+                    # versions use that for bitvector literals with > 64 bits:
+                    # they start with the topmost chunk and then use append_64
+                    # for the rest
+                    value = self._get_arg(op.value, op.name)
+                    if op.resolved_type != value.resolved_type:
+                        value = self._addop(
+                            Cast(
+                                value, op.resolved_type, op.sourcepos, op.name
+                            )
+                        )
+                    self.variable_map[op.name] = value
+                    continue
                 # weird special case for uint64c
                 if op.value is not None:
                     args = self._get_args(op.value.args)
@@ -357,8 +373,12 @@ class SSABuilder(object):
                 elif op.name == "$zinternal_vector_update":
                     ssaop = VectorUpdate(args, op.resolved_type, op.sourcepos)
                 else:
+                    name = op.name
+                    if name == "$zsail_assert":
+                        # newer isla-sail versions mark asserts as extern calls
+                        name = "zsail_assert"
                     ssaop = Operation(
-                        op.name,
+                        name,
                         args,
                         op.resolved_type,
                         op.sourcepos,
@@ -2613,6 +2633,10 @@ class LocalOptimizer(BaseOptimizer):
 
             pdb.set_trace()
             return
+        if update_list.resolved_type.typ is not update_list_cast.resolved_type.typ:
+            # the cast makes a copy, so updating that inplace would be wrong.
+            # optimize_vector_update_o_i_o gets rid of this kind of cast
+            return
         # we read a list (from typically a register), update it, write it back.
         # that means we can do it inplace instead
         update_op.name = "@helper_vector_update_inplace_o_i_o"
@@ -3151,10 +3175,37 @@ class LocalOptimizer(BaseOptimizer):
             op.varname_hint,
         )
 
+    def _extract_vector_with_other_element_type(self, arg):
+        """ arg is a vector of generic bitvectors. If it's really the result of
+        casting a vector of fixed-size bitvectors, return a vector with that
+        more precise element type, and the element type. That way we can cast
+        only a single element, instead of all of them. """
+        if not isinstance(arg, Cast):
+            raise NoMatchException
+        (vector,) = self._args(arg)
+        if not isinstance(vector.resolved_type, (types.Vec, types.FVec)):
+            raise NoMatchException
+        typ = vector.resolved_type.typ
+        if arg.resolved_type.typ is not types.GenericBitVector() or not (
+            isinstance(typ, types.FixedBitVector)
+        ):
+            raise NoMatchException
+        return self.newcast(vector, types.Vec(typ)), typ
+
     def optimize_vector_access_o_i(self, op):
         arg0, arg1 = self._args(op)
         if isinstance(arg0.resolved_type, types.Vec):
-            return
+            arg0, typ0 = self._extract_vector_with_other_element_type(arg0)
+            return self.newcast(
+                self.newop(
+                    "@vector_access_o_i",
+                    [arg0, arg1],
+                    typ0,
+                    op.sourcepos,
+                    op.varname_hint,
+                ),
+                op.resolved_type,
+            )
         arg0, typ0 = self._extract_smallfixedbitvector(arg0)
         arg1 = self._extract_machineint(arg1)
         return self.newop(
@@ -3291,9 +3342,14 @@ class LocalOptimizer(BaseOptimizer):
                     op.sourcepos,
                     op.varname_hint,
                 )
+        num_operations = len(self.newoperations)
         arg2, typ2 = self._extract_smallfixedbitvector(arg2)
         reswidth = self._extract_machineint(arg1).number + typ2.width
         if reswidth > 64:
+            # _extract_smallfixedbitvector might have added a cast, which is
+            # now unused. remove it again, otherwise it looks like there is
+            # always something left to optimize
+            del self.newoperations[num_operations:]
             return
         res = self.newcast(
             self.newop(
@@ -4608,6 +4664,18 @@ class LocalOptimizer(BaseOptimizer):
 
     def optimize_vector_update_o_i_o(self, op):
         arg0, arg1, arg2 = self._args(op)
+        if isinstance(arg0.resolved_type, types.Vec):
+            arg0, typ0 = self._extract_vector_with_other_element_type(arg0)
+            return self.newcast(
+                self.newop(
+                    "@vector_update_o_i_o",
+                    [arg0, arg1, self.newcast(arg2, typ0)],
+                    arg0.resolved_type,
+                    op.sourcepos,
+                    op.varname_hint,
+                ),
+                op.resolved_type,
+            )
         if arg0.resolved_type is not types.GenericBitVector():
             return
         assert arg2.resolved_type is types.SmallFixedBitVector(1)

@@ -2,8 +2,12 @@ import pytest
 from pydrofoil.makecode import *
 
 from rpython.rlib import rarithmetic
+from rpython.rlib.rbigint import rbigint
 
 import os
+import py
+
+from pydrofoil import bitvector
 
 thisdir = os.path.dirname(__file__)
 cir = os.path.join(thisdir, "nand2tetris/generated/nand2tetris.jib")
@@ -339,3 +343,47 @@ files "x.sail"
     support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
     res = parse_and_make_code(s, support_code)
     assert "machine._reg_zPC = r_uint(0xcafeL)" in res
+
+
+def test_new_sail_wide_literal_and_assert():
+    # newer Sail versions initialize > 64 bit literals with an expression
+    # instead of UINT64_C, and mark asserts as extern calls
+    s = """
+val zappend_64 = "append_64" : (%bv, %bv64) ->  %bv
+
+val zeq_bits = "eq_bits" : (%bv, %bv) ->  %bool
+
+val zmain : (%bv80) ->  %bv80
+
+fn zmain(zx) {
+  zz40 : %bv = 0xFFFF `0 1:1-1:2;
+  zz40 = zappend_64(zz40, 0xC000000000000000) `0 1:1-1:2;
+  zz41 : %bv `0 2:1-2:2;
+  zz41 = zx `0 2:1-2:2;
+  zz42 : %bool `0 2:1-2:2;
+  zz42 = zeq_bits(zz41, zz40) `0 2:1-2:2;
+  zz43 : %unit `0 2:1-2:2;
+  zz43 = $zsail_assert(zz42, "wrong value") `0 2:1-2:2;
+  return = zz40 `0 3:1-3:2;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    d = {}
+    res = py.code.Source(res)
+    exec res.compile() in d
+    machine = d['Machine']()
+    value = 0xffffc000000000000000
+    arg = bitvector.from_bigint(80, rbigint.fromlong(value))
+    assert d['func_zmain'](machine, arg).tobigint().tolong() == value
+    wrong = bitvector.from_bigint(80, rbigint.fromlong(value + 1))
+    with pytest.raises(supportcode.SailError):
+        d['func_zmain'](machine, wrong)

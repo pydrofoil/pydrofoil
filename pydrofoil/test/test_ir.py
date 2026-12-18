@@ -4924,4 +4924,59 @@ def test_make_entrymap():
     for block in entrymap.keys():
         assert len(entrymap[block]) < 3
 
+def test_concat_too_wide_leaves_no_unused_cast():
+    # the anticipated cast of b makes the concat rule try to use a 64 bit
+    # version of b, but the result doesn't fit into 64 bits
+    a = Argument('a', SmallFixedBitVector(64))
+    b = Argument('b', GenericBitVector())
+    block = Block()
+    i1 = block.emit(Operation, '@bitvector_concat_bv_gbv_wrapped_res', [a, MachineIntConstant(64), b], GenericBitVector(), None, None)
+    i2 = block.emit(Cast, '$cast', [b], SmallFixedBitVector(64), None, None)
+    i3 = block.emit(Operation, 'g', [i1, i2], GenericBitVector(), None, None)
+    block.next = Return(i3, None)
+    graph = Graph('f', [a, b], block)
+    before = print_graph_construction(graph)
+    assert not localopt(graph, fakecodegen)
+    assert print_graph_construction(graph) == before
 
+def test_vector_access_avoid_casting_all_elements():
+    index = Argument('index', Int())
+    block = Block()
+    i1 = block.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+    i2 = block.emit(Cast, '$cast', [i1], Vec(GenericBitVector()), None, None)
+    i3 = block.emit(Operation, '@vector_access_o_i', [i2, index], GenericBitVector(), None, None)
+    block.next = Return(i3, None)
+    graph = Graph('f', [index], block)
+    check_optimize(graph, '''
+index = Argument('index', Int())
+block0 = Block()
+i1 = block0.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+i2 = block0.emit(Cast, '$cast', [i1], Vec(SmallFixedBitVector(64)), None, None)
+i3 = block0.emit(Operation, '@vector_access_o_i', [i2, index], SmallFixedBitVector(64), None, None)
+i4 = block0.emit(Cast, '$cast', [i3], GenericBitVector(), None, None)
+block0.next = Return(i4, None)
+graph = Graph('f', [index], block0)
+''')
+
+def test_vector_update_inplace_generic_element():
+    index = Argument('index', MachineInt())
+    value = Argument('value', GenericBitVector())
+    block = Block()
+    i1 = block.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+    i2 = block.emit(Cast, '$cast', [i1], Vec(GenericBitVector()), None, None)
+    i3 = block.emit(Operation, '@vector_update_o_i_o', [i2, index, value], Vec(GenericBitVector()), None, None)
+    i4 = block.emit(Cast, '$cast', [i3], FVec(16, SmallFixedBitVector(64)), None, None)
+    block.emit(GlobalWrite, 'zGPR', [i4], FVec(16, SmallFixedBitVector(64)), None, None)
+    block.next = Return(UnitConstant.UNIT, None)
+    graph = Graph('f', [index, value], block)
+    check_optimize(graph, '''
+index = Argument('index', MachineInt())
+value = Argument('value', GenericBitVector())
+block0 = Block()
+i2 = block0.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+i3 = block0.emit(Cast, '$cast', [i2], Vec(SmallFixedBitVector(64)), None, None)
+i4 = block0.emit(Cast, '$cast', [value], SmallFixedBitVector(64), None, None)
+i5 = block0.emit(Operation, '@helper_vector_update_inplace_o_i_o', [i3, index, i4], Unit(), None, None)
+block0.next = Return(UnitConstant.UNIT, None)
+graph = Graph('f', [index, value], block0)
+''')

@@ -13,7 +13,33 @@
 
 using x86::Model;
 
+// The devices keep the state of their timers in private members. To be able to
+// compute when the next one is due without changing sail-x86, get pointers to
+// these members: access checks don't apply to the arguments of an explicit
+// template instantiation.
+template <typename Tag, auto Member> struct Expose {
+  friend constexpr auto member(Tag) { return Member; }
+};
+#define EXPOSE(Class, field)                                                   \
+  struct Class##_##field { friend constexpr auto member(Class##_##field); };   \
+  template struct Expose<Class##_##field, &Class::field>;
+#define PRIVATE(object, Class, field) ((object).*member(Class##_##field{}))
+
+EXPOSE(CMOS, regs)
+EXPOSE(LocalAPIC, lvt)
+EXPOSE(LocalAPIC, current)
+EXPOSE(LocalAPIC, divide)
+EXPOSE(LocalAPIC, last_time)
+EXPOSE(LocalAPIC, remainder)
+EXPOSE(IDEChannel, master)
+EXPOSE(IDEChannel, slave)
+EXPOSE(IDEDevice, next_block_pending)
+EXPOSE(IDEDevice, next_block_at)
+EXPOSE(FloppyController, irq_delay)
+
 namespace {
+
+constexpr u64 NEVER = ~0ULL;
 
 struct Platform : Model {
   u64 result[3] = {}; // of the last operation with a wide result
@@ -51,19 +77,116 @@ struct Platform : Model {
     if (pit.tick(PIT_CYCLES_PER_TICK)) pulse_irq(0);
   }
 
-  void after_instruction() {
-    tsc_frac += 1000; // 1 GHz TSC: 1000 cycles per instruction at 1 MIPS
+  // The main loop of sail-x86 calls the devices after every instruction. That is
+  // too slow, particularly with a JIT. Instead, pydrofoil counts instructions
+  // and calls advance only
+  // - when something that depends on time is due, see instructions_until_event
+  // - before the guest accesses a device, and after that instruction.
+  // The result is the same as that of a call after every instruction.
+  void advance(u64 count) {
+    u64 before = instructions;
+    instructions += count;
+    tsc_frac += 1000 * count; // 1 GHz TSC: 1000 cycles per instruction at 1 MIPS
     tsc += tsc_frac / ips;
     tsc_frac %= ips;
-    instructions++;
-    if ((instructions & 0x3FF) == 0) read_stdin(0);
+    if ((before >> 10) != (instructions >> 10)) read_stdin(0);
     if (instructions >= next_pit_tick) {
       pit_tick();
       next_pit_tick = instructions + 1000 * ips;
     }
-    floppy.tick();
+    for (u64 i = 0; i < count && PRIVATE(floppy, FloppyController, irq_delay) > 0; i++)
+      floppy.tick();
     set_irq(4, uart.has_irq());
     set_irq(1, kbd.has_data());
+  }
+
+  // Would z__check_pending_irq do anything? Can return true unnecessarily.
+  bool need_irq_check() {
+    auto ide_changed = [this](IDEChannel &ide, unsigned irq) {
+      return ide.irq_pending || ide.irq_asserted != irq_lines[irq] ||
+             ide_deadline(ide) <= tsc;
+    };
+    return floppy.irq_pending || cmos.has_irq() != irq_lines[8] ||
+           ide_changed(ide0, 14) || ide_changed(ide1, 15) ||
+           lapic.pending() >= 0 || pic_slave.has_pending() ||
+           (pic_connected() && pic_master.has_pending());
+  }
+
+  // z__check_pending_smi also closes the SMRAM after the end of an SMI handler
+  bool need_smi_check() const { return smi_pending || phys_mem.smram_active; }
+
+  // The deadlines are values of the TSC, which counts virtual nanoseconds. They
+  // can be too early, but not too late.
+
+  u64 ide_deadline(IDEChannel &ide) {
+    auto deadline = [](IDEDevice &dev) {
+      return PRIVATE(dev, IDEDevice, next_block_pending)
+                 ? PRIVATE(dev, IDEDevice, next_block_at) : NEVER;
+    };
+    return std::min(deadline(PRIVATE(ide, IDEChannel, master)),
+                    deadline(PRIVATE(ide, IDEChannel, slave)));
+  }
+
+  u64 lapic_deadline() {
+    u64 current = PRIVATE(lapic, LocalAPIC, current);
+    if (!current || (PRIVATE(lapic, LocalAPIC, lvt)[0] & 0x10000)) return NEVER;
+    u32 divide = PRIVATE(lapic, LocalAPIC, divide); // like LocalAPIC::advance
+    unsigned shift = ((divide & 3) | ((divide & 8) >> 1)) + 1;
+    u64 length = current * 10 * (1u << (shift & 7));
+    return PRIVATE(lapic, LocalAPIC, last_time) + length -
+           PRIVATE(lapic, LocalAPIC, remainder);
+  }
+
+  u64 cmos_deadline() {
+    constexpr u64 SECOND = 1000000000;
+    const auto &regs = PRIVATE(cmos, CMOS, regs);
+    u8 enabled = regs[0x0B];
+    // nothing new happens until the guest acknowledges a pending interrupt
+    if ((regs[0x0C] & 0x80) || (regs[0x0A] & 0x70) != 0x20) return NEVER;
+    u64 res = NEVER;
+    if (enabled & 0x30) res = (tsc / SECOND + 1) * SECOND; // update, alarm
+    unsigned rate = regs[0x0A] & 15;
+    if ((enabled & 0x40) && rate) { // periodic, like CMOS::update
+      unsigned shift = rate <= 2 ? rate + 6 : rate - 1;
+      u64 ticks = (tsc % SECOND) * 32768 / SECOND;
+      u64 next = ((ticks >> shift) + 1) << shift;
+      res = std::min(res, tsc / SECOND * SECOND + (next * SECOND + 32767) / 32768);
+    }
+    return res;
+  }
+
+  // after how many instructions does advance need to be called at the latest?
+  // at least 1
+  u64 instructions_until_event() {
+    u64 res = next_pit_tick - instructions;
+    if (poll_stdin) res = std::min(res, 1024 - (instructions & 1023));
+    int irq_delay = PRIVATE(floppy, FloppyController, irq_delay);
+    if (irq_delay > 0) res = std::min<u64>(res, irq_delay);
+    u64 deadline = std::min({lapic_deadline(), cmos_deadline(),
+                             ide_deadline(ide0), ide_deadline(ide1)});
+    // if it is in the past need_irq_check returns true
+    if (deadline > tsc && deadline - tsc < res * 1000 / ips + 1000)
+      res = std::min(res, ((deadline - tsc) * ips - tsc_frac + 999) / 1000);
+    return std::max<u64>(res, 1);
+  }
+
+  // The floppy controller is the only device that writes to RAM. Remember where,
+  // because pydrofoil needs to know whether code was overwritten.
+  u64 dma_addr = 0, dma_count = 0;
+
+  template <typename Func> void port_out(u64 port, unsigned size, Func func) {
+    u16 p = port;
+    if (p + size <= 0x3F0 || p > 0x3F7) {
+      func();
+      return;
+    }
+    u64 addr = dma.get_addr(2);
+    u16 count = dma.get_count(2) + 1;
+    func();
+    if (dma.get_addr(2) != addr) {
+      dma_addr = addr;
+      dma_count = count;
+    }
   }
 
   // Pass the time until there is an interrupt, or until the TSC reaches the
@@ -188,9 +311,22 @@ void pydrofoil_x86_set_boot_order(void *p, const char *order) { P(p)->cmos.set_b
 u64 pydrofoil_x86_port_in8(void *p, u64 port) { return P(p)->z__port_in8(port) & 0xFF; }
 u64 pydrofoil_x86_port_in16(void *p, u64 port) { return P(p)->z__port_in16(port) & 0xFFFF; }
 u64 pydrofoil_x86_port_in32(void *p, u64 port) { return P(p)->z__port_in32(port) & 0xFFFFFFFF; }
-void pydrofoil_x86_port_out8(void *p, u64 port, u64 value) { P(p)->z__port_out8(port, value); }
-void pydrofoil_x86_port_out16(void *p, u64 port, u64 value) { P(p)->z__port_out16(port, value); }
-void pydrofoil_x86_port_out32(void *p, u64 port, u64 value) { P(p)->z__port_out32(port, value); }
+void pydrofoil_x86_port_out8(void *p, u64 port, u64 value) {
+  P(p)->port_out(port, 1, [&] { P(p)->z__port_out8(port, value); });
+}
+void pydrofoil_x86_port_out16(void *p, u64 port, u64 value) {
+  P(p)->port_out(port, 2, [&] { P(p)->z__port_out16(port, value); });
+}
+void pydrofoil_x86_port_out32(void *p, u64 port, u64 value) {
+  P(p)->port_out(port, 4, [&] { P(p)->z__port_out32(port, value); });
+}
+// the number of bytes in RAM that a device has written since the last call
+u64 pydrofoil_x86_take_dma_count(void *p) {
+  u64 res = P(p)->dma_count;
+  P(p)->dma_count = 0;
+  return res;
+}
+u64 pydrofoil_x86_dma_addr(void *p) { return P(p)->dma_addr; }
 u64 pydrofoil_x86_get_a20(void *p) { return P(p)->za20_enabled; }
 void pydrofoil_x86_set_a20(void *p, u64 value) { P(p)->za20_enabled = value != 0; }
 
@@ -198,11 +334,18 @@ void pydrofoil_x86_set_a20(void *p, u64 value) { P(p)->za20_enabled = value != 0
 // time, interrupts, system registers
 
 u64 pydrofoil_x86_get_tsc(void *p) { return P(p)->tsc; }
-// returns whether should_exit or take_reboot need to be checked
-u64 pydrofoil_x86_after_instruction(void *p) {
-  P(p)->after_instruction();
-  return P(p)->should_exit || P(p)->reboot_pending || P(p)->kbd.reboot_requested;
+// Tell the devices that count instructions were executed. Must not be more than
+// what pydrofoil_x86_until_event returned.
+void pydrofoil_x86_advance(void *p, u64 count) { P(p)->advance(count); }
+// What needs to be done before the next instruction? bit 0: should_exit or
+// take_reboot, bit 1: check_pending_irq, bit 2: check_pending_smi
+u64 pydrofoil_x86_attention(void *p) {
+  u64 res = P(p)->should_exit || P(p)->reboot_pending || P(p)->kbd.reboot_requested;
+  if (P(p)->need_irq_check()) res |= 2;
+  if (P(p)->need_smi_check()) res |= 4;
+  return res;
 }
+u64 pydrofoil_x86_until_event(void *p) { return P(p)->instructions_until_event(); }
 u64 pydrofoil_x86_wait_for_interrupt(void *p, u64 deadline) {
   return P(p)->wait_for_interrupt(deadline);
 }

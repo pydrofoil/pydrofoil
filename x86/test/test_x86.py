@@ -11,6 +11,7 @@ from x86.supportcodex86 import (RAX, RCX, RDX, RBX, RSP, RUN_LIMIT, RUN_HALTED,
 
 CODE = r_uint(0x10000)
 M64 = 2 ** 64 - 1
+RAM_SIZE = 16 * 1024 * 1024 # small, because the tests create many machines
 
 
 @pytest.fixture(scope='session')
@@ -22,7 +23,7 @@ def x86main():
 
 @pytest.fixture
 def machine(x86main):
-    machine = x86main._machinecls()
+    machine = x86main._machinecls(RAM_SIZE)
     machine.init_long_mode()
     return machine
 
@@ -40,7 +41,7 @@ def run(machine, code, limit=1000, **regs):
 
 class FakeMachine(object):
     def __init__(self):
-        self.g = supportcodex86.Globals()
+        self.g = supportcodex86.Globals(RAM_SIZE)
 
 
 @pytest.mark.parametrize("numbytes", [1, 2, 3, 4, 8, 10, 16, 32, 64, 108])
@@ -217,7 +218,7 @@ def test_x87(machine):
 # real mode, devices
 
 def test_reset_vector(x86main):
-    machine = x86main._machinecls()
+    machine = x86main._machinecls(RAM_SIZE)
     rom = ["\xf4"] * 0x10000
     # at f000:0000: mov ax, 0x1234; mov [0x600], ax; hlt
     rom[:7] = "\xb8\x34\x12\xa3\x00\x06\xf4"
@@ -231,7 +232,7 @@ def test_reset_vector(x86main):
 
 
 def test_real_mode_far_call(x86main):
-    machine = x86main._machinecls()
+    machine = x86main._machinecls(RAM_SIZE)
     rom = ["\xf4"] * 0x10000
     # push 0xf000; push 0x100; lcall [esp]; hlt
     code = "\x68\x00\xf0\x68\x00\x01\x67\xff\x1c\x24\xf4"
@@ -247,7 +248,7 @@ def test_real_mode_far_call(x86main):
 
 
 def test_timer_interrupt(x86main):
-    machine = x86main._machinecls()
+    machine = x86main._machinecls(RAM_SIZE)
     rom = ["\xf4"] * 0x10000
     code = (
         "\x31\xc0\x8e\xd8\x8e\xd0\xbc\x00\x70" # ax = ds = ss = 0, sp = 0x7000
@@ -277,3 +278,50 @@ def test_main(x86main, tmpdir, capsys):
     out, _ = capsys.readouterr()
     assert "HALTED" in out
     assert "rax 0x2a" in out
+
+
+# keeping track of code in memory
+
+def test_fetch_marks_code(machine):
+    from pydrofoil import mem
+    ram = machine.g.ram
+    version = ram.version
+    # mov [0x20000], rax; hlt
+    code = "\x48\xa3\x00\x00\x02\x00\x00\x00\x00\x00\xf4"
+    assert run(machine, code, rax=1) == RUN_HALTED
+    assert ram.status[0x10000 >> 3] == mem.MEM_STATUS_IMMUTABLE
+    assert ram.status[0x10008 >> 3] == mem.MEM_STATUS_IMMUTABLE
+    assert ram.status[0x10010 >> 3] == mem.MEM_STATUS_NORMAL
+    assert ram.status[0x20000 >> 3] == mem.MEM_STATUS_NORMAL
+    assert ram.version is version
+
+
+def test_write_to_code(machine):
+    from pydrofoil import mem
+    ram = machine.g.ram
+    assert run(machine, "\x90" * 23 + "\xf4") == RUN_HALTED
+    version = ram.version
+    # the same value again
+    supportcodex86.phys_write(machine, CODE + 8, 4, r_uint(0x90909090))
+    assert ram.version is version
+    # a write that is not aligned, to two words
+    supportcodex86.phys_write(machine, CODE + 6, 4, r_uint(0x90909091))
+    assert ram.version is not version
+    assert ram.status[0x10000 >> 3] == mem.MEM_STATUS_MUTABLE
+    assert ram.status[0x10008 >> 3] == mem.MEM_STATUS_MUTABLE
+    assert ram.status[0x10010 >> 3] == mem.MEM_STATUS_IMMUTABLE
+
+
+def test_self_modifying_code(machine):
+    # l: mov eax, 1; add ebx, eax; mov byte [rip+l+1], 2; dec ecx; jnz l; hlt
+    code = ("\xb8\x01\x00\x00\x00\x01\xc3\xc6\x05\xf3\xff\xff\xff\x02"
+            "\xff\xc9\x75\xee\xf4")
+    assert run(machine, code, rbx=0, rcx=3) == RUN_HALTED
+    assert machine._reg_zGPR[RBX] == 1 + 2 + 2
+
+
+def test_tsc_is_exact(machine):
+    # rdtsc; mov ebx, eax; nop; nop; rdtsc; hlt
+    assert run(machine, "\x0f\x31\x89\xc3\x90\x90\x0f\x31\xf4") == RUN_HALTED
+    # 1000 cycles per instruction
+    assert machine._reg_zGPR[RAX] - machine._reg_zGPR[RBX] == 4000

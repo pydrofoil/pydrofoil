@@ -1,11 +1,14 @@
 import os
 
+from rpython.rlib import jit
 from rpython.rlib.rarithmetic import r_uint, intmask
 from rpython.rlib.rrandom import Random
 from rpython.rtyper.lltypesystem import rffi, lltype
 
 from pydrofoil import bitvector
 from pydrofoil.bitvector import Integer
+from pydrofoil.mem import (FlatMemory, Version, MEM_STATUS_IMMUTABLE,
+        MEM_STATUS_MUTABLE, MEM_STATUS_NORMAL)
 from pydrofoil.supportcode import *
 from pydrofoil.supportcode import Globals as BaseGlobals
 from x86 import cplatform
@@ -39,12 +42,19 @@ TLB_SIZE = 1024
 class Globals(BaseGlobals):
     _immutable_fields_ = ["platform", "ram", "ram_size", "tlb_tags", "tlb_pages"]
 
+    # see the section about devices below
+    steps = 0
+    next_event = 1
+    devices_touched = True
+    need_irq_check = True
+    need_smi_check = True
+
     def __init__(self, ram_size=DEFAULT_RAM_SIZE):
         assert 0x110000 <= ram_size <= MAX_RAM_SIZE
         self.platform = cplatform.new(r_uint(ram_size))
         if not self.platform:
             raise MemoryError
-        self.ram = rffi.cast(rffi.CCHARP, cplatform.ram(self.platform))
+        self.ram = RAM(cplatform.ram(self.platform), ram_size)
         self.ram_size = r_uint(ram_size)
         self.random = Random(1) # deterministic for now
         self.tlb_tags = [r_uint(0)] * TLB_SIZE
@@ -58,45 +68,106 @@ class Globals(BaseGlobals):
 # interrupt vectors, VGA memory, ROM, memory mapped devices, and unmapped
 # addresses, is handled in C++.
 
+class RAM(FlatMemory):
+    """ The RAM that the C++ code has allocated. Keeps track of which words
+    contain code, like FlatMemory. Data accesses are often not aligned on x86,
+    therefore they are done without splitting them up. """
+
+    _immutable_fields_ = ["ptr"]
+
+    def __init__(self, ptr, size):
+        self.size = size
+        self.ptr = rffi.cast(rffi.CCHARP, ptr)
+        self.mem = rffi.cast(rffi.UNSIGNEDP, ptr)
+        self.status = [MEM_STATUS_NORMAL] * (size // 8)
+        self.version = Version()
+        self.mmap = False # it is not ours
+        self.base_addr = 0
+
+    def fetch(self, addr, numbytes):
+        return self.read(addr, numbytes, executable_flag=True)
+
+    def read_data(self, addr, numbytes):
+        ptr = rffi.ptradd(self.ptr, intmask(addr))
+        if numbytes == 1:
+            return r_uint(ord(ptr[0]))
+        elif numbytes == 2:
+            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.USHORTP, ptr)[0]))
+        elif numbytes == 4:
+            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.UINTP, ptr)[0]))
+        else:
+            assert numbytes == 8
+            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.ULONGP, ptr)[0]))
+
+    def write_data(self, addr, numbytes, value):
+        first = addr >> 3
+        last = (addr + r_uint(numbytes - 1)) >> 3
+        if (self.status[first] == MEM_STATUS_IMMUTABLE or
+                self.status[last] == MEM_STATUS_IMMUTABLE):
+            if self.read_data(addr, numbytes) != value:
+                self.invalidate_range(addr, numbytes)
+        ptr = rffi.ptradd(self.ptr, intmask(addr))
+        if numbytes == 1:
+            ptr[0] = chr(intmask(value & 0xff))
+        elif numbytes == 2:
+            rffi.cast(rffi.USHORTP, ptr)[0] = rffi.cast(rffi.USHORT, value)
+        elif numbytes == 4:
+            rffi.cast(rffi.UINTP, ptr)[0] = rffi.cast(rffi.UINT, value)
+        else:
+            assert numbytes == 8
+            rffi.cast(rffi.ULONGP, ptr)[0] = rffi.cast(rffi.ULONG, value)
+
+    @jit.dont_look_inside
+    def invalidate_range(self, addr, numbytes):
+        """ the bytes at addr are changed """
+        index = intmask(addr >> 3)
+        last = intmask((addr + r_uint(numbytes - 1)) >> 3)
+        last = min(last, len(self.status) - 1)
+        while index <= last:
+            if self.status[index] == MEM_STATUS_IMMUTABLE:
+                self._invalidate(r_uint(index))
+            index += 1
+
+
 def _is_plain_ram(machine, addr, numbytes):
-    if addr < 0x100000 and not 0x500 <= addr < 0xA0000 - 8:
-        return False
-    return addr < machine.g.ram_size - r_uint(numbytes)
+    end = addr + r_uint(numbytes)
+    if addr < 0xC0000 and end > 0xA0000:
+        return False # VGA memory or SMRAM
+    return addr < machine.g.ram_size and end <= machine.g.ram_size
+
+def _is_access_size(numbytes):
+    return numbytes == 1 or numbytes == 2 or numbytes == 4 or numbytes == 8
 
 
 def phys_read(machine, addr, numbytes):
     """ read up to 8 bytes """
     assert 0 < numbytes <= 8
-    if _is_plain_ram(machine, addr, numbytes):
-        ptr = rffi.ptradd(machine.g.ram, intmask(addr))
-        if numbytes == 1:
-            return r_uint(ord(ptr[0]))
-        if numbytes == 2:
-            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.USHORTP, ptr)[0]))
-        if numbytes == 4:
-            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.UINTP, ptr)[0]))
-        if numbytes == 8:
-            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.ULONGP, ptr)[0]))
+    # reads of interrupt vectors that are 0 have a special case in C++
+    if (_is_access_size(numbytes) and addr >= 0x400 and
+            _is_plain_ram(machine, addr, numbytes)):
+        return machine.g.ram.read_data(addr, numbytes)
+    if addr >= machine.g.ram_size:
+        touch_devices(machine)
     return cplatform.read(machine.g.platform, addr, r_uint(numbytes))
+
+
+def phys_fetch(machine, addr, numbytes):
+    """ read 1, 2, 4, or 8 bytes of an instruction """
+    if addr >= 0x400 and _is_plain_ram(machine, addr, numbytes):
+        return machine.g.ram.fetch(addr, numbytes)
+    return phys_read(machine, addr, numbytes)
 
 
 def phys_write(machine, addr, numbytes, value):
     """ write up to 8 bytes """
     assert 0 < numbytes <= 8
-    if _is_plain_ram(machine, addr, numbytes):
-        ptr = rffi.ptradd(machine.g.ram, intmask(addr))
-        if numbytes == 1:
-            ptr[0] = chr(intmask(value & 0xff))
-            return
-        if numbytes == 2:
-            rffi.cast(rffi.USHORTP, ptr)[0] = rffi.cast(rffi.USHORT, value)
-            return
-        if numbytes == 4:
-            rffi.cast(rffi.UINTP, ptr)[0] = rffi.cast(rffi.UINT, value)
-            return
-        if numbytes == 8:
-            rffi.cast(rffi.ULONGP, ptr)[0] = rffi.cast(rffi.ULONG, value)
-            return
+    if _is_access_size(numbytes) and _is_plain_ram(machine, addr, numbytes):
+        machine.g.ram.write_data(addr, numbytes, value)
+        return
+    if addr >= machine.g.ram_size:
+        touch_devices(machine)
+    else:
+        machine.g.ram.invalidate_range(addr, numbytes)
     cplatform.write(machine.g.platform, addr, r_uint(numbytes), value)
 
 
@@ -236,7 +307,41 @@ def x86_tlb_flush(machine, _):
 # ____________________________________________________________
 # system
 
+# The devices are not called after every instruction. Instead, g.steps counts the
+# instructions since the last call and the main loop calls the devices again when
+# there were g.next_event, which is when the next timer is due. An access to a
+# device needs to bring the virtual time up to date first. It can also change
+# what happens next, therefore the devices are called after that instruction too.
+# need_irq_check and need_smi_check are False if x86_check_pending_irq and
+# x86_check_pending_smi would not do anything.
+
+def update_time(machine):
+    g = machine.g
+    if g.steps:
+        cplatform.advance(g.platform, r_uint(g.steps))
+        g.next_event -= g.steps
+        g.steps = 0
+
+def touch_devices(machine):
+    update_time(machine)
+    machine.g.next_event = 1
+    machine.g.devices_touched = True
+
+def update_devices(machine):
+    """ called between two instructions. returns whether the platform wants to
+    exit or reboot """
+    g = machine.g
+    update_time(machine)
+    attention = cplatform.attention(g.platform)
+    g.need_irq_check = attention & 2 != 0 or g.devices_touched
+    g.need_smi_check = attention & 4 != 0
+    g.devices_touched = False
+    g.next_event = intmask(cplatform.until_event(g.platform))
+    return attention & 1 != 0
+
+
 def x86_rdtsc(machine, _):
+    update_time(machine)
     return cplatform.get_tsc(machine.g.platform)
 
 def _random64(machine):
@@ -250,53 +355,79 @@ def x86_rdseed64(machine, _):
     return outx86.Struct_ztuplez3z5bv64_z5bv1(_random64(machine), r_uint(1))
 
 def x86_rdmsr(machine, msr):
+    touch_devices(machine)
     return cplatform.rdmsr(machine.g.platform, msr)
 
 def x86_wrmsr(machine, msr, value):
+    touch_devices(machine)
     cplatform.wrmsr(machine.g.platform, msr, value)
     return ()
 
 def x86_read_cr8(machine, _):
+    touch_devices(machine)
     return cplatform.read_cr8(machine.g.platform, machine._reg_zCR8)
 
 def x86_write_cr8(machine, value):
+    touch_devices(machine)
     cplatform.write_cr8(machine.g.platform, value)
     return ()
 
 def x86_check_pending_irq(machine, _):
+    g = machine.g
+    if not g.need_irq_check:
+        return Integer.fromint(-1)
+    update_time(machine)
+    g.next_event = 1 # to update need_irq_check
     return Integer.fromint(
-        rffi.cast(lltype.Signed, cplatform.check_pending_irq(machine.g.platform)))
+        rffi.cast(lltype.Signed, cplatform.check_pending_irq(g.platform)))
 
 def x86_check_pending_smi(machine, _):
-    return cplatform.check_pending_smi(machine.g.platform) != 0
+    g = machine.g
+    if not g.need_smi_check:
+        return False
+    update_time(machine)
+    g.next_event = 1 # to update need_smi_check
+    return cplatform.check_pending_smi(g.platform) != 0
 
 def x86_wait(machine, _):
     return ()
 
 def x86_port_in8(machine, port):
+    touch_devices(machine)
     return cplatform.port_in8(machine.g.platform, port)
 
 def x86_port_in16(machine, port):
+    touch_devices(machine)
     return cplatform.port_in16(machine.g.platform, port)
 
 def x86_port_in32(machine, port):
+    touch_devices(machine)
     return cplatform.port_in32(machine.g.platform, port)
 
 def _after_port_write(machine):
     # the A20 gate is controlled by port 0x92 and by the keyboard controller
-    machine._reg_za20_enabled = cplatform.get_a20(machine.g.platform) != 0
+    platform = machine.g.platform
+    machine._reg_za20_enabled = cplatform.get_a20(platform) != 0
+    # floppy DMA writes to RAM
+    count = cplatform.take_dma_count(platform)
+    if count:
+        machine.g.ram.invalidate_range(
+            cplatform.dma_addr(platform), intmask(count))
 
 def x86_port_out8(machine, port, value):
+    touch_devices(machine)
     cplatform.port_out8(machine.g.platform, port, value)
     _after_port_write(machine)
     return ()
 
 def x86_port_out16(machine, port, value):
+    touch_devices(machine)
     cplatform.port_out16(machine.g.platform, port, value)
     _after_port_write(machine)
     return ()
 
 def x86_port_out32(machine, port, value):
+    touch_devices(machine)
     cplatform.port_out32(machine.g.platform, port, value)
     _after_port_write(machine)
     return ()
@@ -410,9 +541,36 @@ def read_file(filename):
     return "".join(chunks)
 
 
+def patch_fetch(outx86, name):
+    """ The model reads instructions with read_mem_linear, with PT_Execute as the
+    access type. Do this here instead, to use phys_fetch. """
+    func = getattr(outx86, name)
+    assert func.func_code.co_varnames[:4] == ("machine", "zn", "zaddr", "zaccess")
+
+    def patched(machine, zn, zaddr, zaccess):
+        if (zaccess == outx86.Enum_zPTAccess.zPT_Execute and
+                not machine._reg_zept_active and
+                zn & 7 == 0 and _is_access_size(zn >> 3) and
+                (zaddr & 0xfff) + r_uint(zn >> 3) <= 0x1000):
+            paddr = outx86.func_ztranslate_addr(machine, zaddr, zaccess)
+            if machine.have_exception:
+                return bitvector.UNITIALIZED_BV
+            paddr = outx86.func_a20_mask_pure_core(
+                machine, paddr, machine._reg_za20_enabled,
+                machine._reg_zsystem_mode)
+            return bitvector.from_ruint(zn, phys_fetch(machine, paddr, zn >> 3))
+        return func(machine, zn, zaddr, zaccess)
+    patched.func_name += "_" + func.func_name
+    setattr(outx86, name, patched)
+
+
 def get_main(outx86module):
     global outx86
     outx86 = outx86module
+
+    # these are all the variants that are used for fetching
+    for size in ["8", "16", "32", "i"]:
+        patch_fetch(outx86module, "func_zread_mem_linear_specialized_%s_o_o" % size)
 
     class Machine(outx86module.Machine):
         def __init__(self, ram_size=DEFAULT_RAM_SIZE):
@@ -523,20 +681,27 @@ def get_main(outx86module):
                 deadline = r_uint(-1)
             count = 0
             result = RUN_LIMIT
+            g = self.g
             while limit == 0 or count < limit:
                 self.step()
                 if self._reg_zfault_pending:
                     result = RUN_FAULTED
                     break
                 count += 1
-                attention = cplatform.after_instruction(platform)
-                if (self._reg_zsystem_state ==
-                        outx86module.Enum_zSystemState.zSysHalted):
+                g.steps += 1
+                halted = (self._reg_zsystem_state ==
+                    outx86module.Enum_zSystemState.zSysHalted)
+                if g.steps < g.next_event and not halted:
+                    continue
+                attention = update_devices(self)
+                if halted:
                     if not self._reg_zsystem_mode or self._reg_zIF_flag == 0:
                         result = RUN_HALTED
                         break
                     if not cplatform.wait_for_interrupt(platform, deadline):
                         break
+                    touch_devices(self)
+                    g.need_irq_check = True
                     self._reg_zsystem_state = (
                         outx86module.Enum_zSystemState.zSysRunning)
                 if attention:
@@ -546,8 +711,9 @@ def get_main(outx86module):
                     if cplatform.take_reboot(platform):
                         os.write(2, "reboot after %d instructions\n" % count)
                         self.init_bios()
-                if (count & 0xfff) == 0 and cplatform.get_tsc(platform) >= deadline:
+                if cplatform.get_tsc(platform) >= deadline:
                     break
+            update_time(self)
             self.instruction_count = count
             return result
 

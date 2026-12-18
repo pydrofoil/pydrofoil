@@ -31,3 +31,4 @@ cheriot/cheriot_model_rv32.ir
 x86/x86_model.ir
 x86/z3_cache
 pydrofoil-x86*
+x86/platform/*.o

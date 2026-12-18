@@ -1,21 +1,22 @@
 import os
 
-from rpython.rlib import jit
-from rpython.rlib.objectmodel import we_are_translated
 from rpython.rlib.rarithmetic import r_uint, intmask
 from rpython.rlib.rrandom import Random
+from rpython.rtyper.lltypesystem import rffi, lltype
 
 from pydrofoil import bitvector
-from pydrofoil import mem as mem_mod
 from pydrofoil.bitvector import Integer
 from pydrofoil.supportcode import *
 from pydrofoil.supportcode import Globals as BaseGlobals
+from x86 import cplatform
 
 # Support code for the x86-64 model https://github.com/shina-lab/sail-x86
 #
 # Only system emulation is supported, not the emulation of user programs and
 # Linux syscalls. The functions called x86_* implement the externs that the
-# model declares in model/extern.sail, see name_externs in targetx86.py
+# model declares in model/extern.sail, see name_externs in targetx86.py. Most of
+# them call the C++ code that sail-x86 uses for the same purpose, see
+# cplatform.py.
 
 
 class UnimplementedExtern(Exception):
@@ -29,67 +30,81 @@ class UnimplementedExtern(Exception):
 # the generated code, set by get_main
 outx86 = None
 
-DEFAULT_RAM_SIZE = 64 * 1024 * 1024
+DEFAULT_RAM_SIZE = 256 * 1024 * 1024
+MAX_RAM_SIZE = 2048 * 1024 * 1024 # devices and ROM are above that
+
+TLB_SIZE = 1024
 
 
 class Globals(BaseGlobals):
-    _immutable_fields_ = ["mem"]
+    _immutable_fields_ = ["platform", "ram", "ram_size", "tlb_tags", "tlb_pages"]
 
-    def __init__(self):
-        self.mem = mem_mod.BlockMemory()
-        self.ram_size = r_uint(DEFAULT_RAM_SIZE)
-        self.msrs = {}
-        self.tsc = r_uint(0)
+    def __init__(self, ram_size=DEFAULT_RAM_SIZE):
+        assert 0x110000 <= ram_size <= MAX_RAM_SIZE
+        self.platform = cplatform.new(r_uint(ram_size))
+        if not self.platform:
+            raise MemoryError
+        self.ram = rffi.cast(rffi.CCHARP, cplatform.ram(self.platform))
+        self.ram_size = r_uint(ram_size)
         self.random = Random(1) # deterministic for now
-        self.mxcsr = r_uint(0x1F80)
-        self.pending_fp_flags = r_uint(0)
-        self.pending_x87_flags = r_uint(0)
+        self.tlb_tags = [r_uint(0)] * TLB_SIZE
+        self.tlb_pages = [r_uint(0)] * TLB_SIZE
 
 
 # ____________________________________________________________
 # physical memory
 
-# There is only RAM so far. Like in sail-x86, reads outside of it give all ones
-# and writes are ignored.
+# Most accesses are to plain RAM, they are done directly. Everything else, ie
+# interrupt vectors, VGA memory, ROM, memory mapped devices, and unmapped
+# addresses, is handled in C++.
 
-def _phys_read_byte(machine, addr):
-    if addr >= machine.g.ram_size:
-        return r_uint(0xff)
-    return machine.g.mem.read(addr, 1)
-
-
-def _phys_write_byte(machine, addr, value):
-    if addr < machine.g.ram_size:
-        machine.g.mem.write(addr, 1, value)
-
-
-def _in_ram(machine, addr, numbytes):
-    ram_size = machine.g.ram_size
-    return addr < ram_size and r_uint(numbytes) <= ram_size - addr
+def _is_plain_ram(machine, addr, numbytes):
+    if addr < 0x100000 and not 0x500 <= addr < 0xA0000 - 8:
+        return False
+    return addr < machine.g.ram_size - r_uint(numbytes)
 
 
 def phys_read(machine, addr, numbytes):
     """ read up to 8 bytes """
     assert 0 < numbytes <= 8
-    if (numbytes == 1 or numbytes == 2 or numbytes == 4 or numbytes == 8
-            ) and _in_ram(machine, addr, numbytes):
-        return machine.g.mem.read(addr, numbytes)
-    res = r_uint(0)
-    for i in range(numbytes - 1, -1, -1):
-        res = (res << 8) | _phys_read_byte(machine, addr + r_uint(i))
-    return res
+    if _is_plain_ram(machine, addr, numbytes):
+        ptr = rffi.ptradd(machine.g.ram, intmask(addr))
+        if numbytes == 1:
+            return r_uint(ord(ptr[0]))
+        if numbytes == 2:
+            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.USHORTP, ptr)[0]))
+        if numbytes == 4:
+            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.UINTP, ptr)[0]))
+        if numbytes == 8:
+            return r_uint(rffi.cast(lltype.Unsigned, rffi.cast(rffi.ULONGP, ptr)[0]))
+    return cplatform.read(machine.g.platform, addr, r_uint(numbytes))
 
 
 def phys_write(machine, addr, numbytes, value):
     """ write up to 8 bytes """
     assert 0 < numbytes <= 8
-    if (numbytes == 1 or numbytes == 2 or numbytes == 4 or numbytes == 8
-            ) and _in_ram(machine, addr, numbytes):
-        machine.g.mem.write(addr, numbytes, value)
-        return
-    for i in range(numbytes):
-        _phys_write_byte(machine, addr + r_uint(i), value & 0xff)
-        value = value >> 8
+    if _is_plain_ram(machine, addr, numbytes):
+        ptr = rffi.ptradd(machine.g.ram, intmask(addr))
+        if numbytes == 1:
+            ptr[0] = chr(intmask(value & 0xff))
+            return
+        if numbytes == 2:
+            rffi.cast(rffi.USHORTP, ptr)[0] = rffi.cast(rffi.USHORT, value)
+            return
+        if numbytes == 4:
+            rffi.cast(rffi.UINTP, ptr)[0] = rffi.cast(rffi.UINT, value)
+            return
+        if numbytes == 8:
+            rffi.cast(rffi.ULONGP, ptr)[0] = rffi.cast(rffi.ULONG, value)
+            return
+    cplatform.write(machine.g.platform, addr, r_uint(numbytes), value)
+
+
+def _phys_read_byte(machine, addr):
+    return phys_read(machine, addr, 1)
+
+def _phys_write_byte(machine, addr, value):
+    phys_write(machine, addr, 1, value)
 
 
 def _bytes_from_bits(numbits):
@@ -184,15 +199,37 @@ def x86_mem_write_crossing(machine, addr, numbits, data):
     return ()
 
 
-# The software TLB is purely an optimization. For now it is always empty.
+# The software TLB caches the translation of 4 KB pages. It is direct-mapped. A
+# tag is the virtual page number shifted left by two, plus a bit for whether the
+# entry can be used for writes, plus a bit for whether it is valid.
+
+TLB_VALID = r_uint(1)
+TLB_WRITABLE = r_uint(2)
 
 def x86_tlb_lookup(machine, linear, is_write):
-    return outx86.Union_zoptionzIbzK_zNonezIbzK.singleton
+    page = linear >> 12
+    index = intmask(page & (TLB_SIZE - 1))
+    tag = machine.g.tlb_tags[index]
+    if tag & ~TLB_WRITABLE != (page << 2) | TLB_VALID or (
+            is_write and not tag & TLB_WRITABLE):
+        return outx86.Union_zoptionzIbzK_zNonezIbzK.singleton
+    paddr = (machine.g.tlb_pages[index] << 12) | (linear & 0xfff)
+    return outx86.Union_zoptionzIbzK_zSomezIbzK(bitvector.from_ruint(64, paddr))
 
 def x86_tlb_insert(machine, linear, paddr, is_write):
+    page = linear >> 12
+    index = intmask(page & (TLB_SIZE - 1))
+    tag = (page << 2) | TLB_VALID
+    if is_write:
+        tag |= TLB_WRITABLE
+    machine.g.tlb_tags[index] = tag
+    machine.g.tlb_pages[index] = paddr >> 12
     return ()
 
 def x86_tlb_flush(machine, _):
+    tags = machine.g.tlb_tags
+    for i in range(TLB_SIZE):
+        tags[i] = r_uint(0)
     return ()
 
 
@@ -200,7 +237,7 @@ def x86_tlb_flush(machine, _):
 # system
 
 def x86_rdtsc(machine, _):
-    return machine.g.tsc
+    return cplatform.get_tsc(machine.g.platform)
 
 def _random64(machine):
     random = machine.g.random
@@ -213,123 +250,111 @@ def x86_rdseed64(machine, _):
     return outx86.Struct_ztuplez3z5bv64_z5bv1(_random64(machine), r_uint(1))
 
 def x86_rdmsr(machine, msr):
-    # XXX sail-x86 has non-zero default values for a few of these
-    return machine.g.msrs.get(msr, r_uint(0))
+    return cplatform.rdmsr(machine.g.platform, msr)
 
 def x86_wrmsr(machine, msr, value):
-    machine.g.msrs[msr] = value
+    cplatform.wrmsr(machine.g.platform, msr, value)
     return ()
-
-# without a local APIC CR8 is a plain register
 
 def x86_read_cr8(machine, _):
-    return machine._reg_zCR8
+    return cplatform.read_cr8(machine.g.platform, machine._reg_zCR8)
 
 def x86_write_cr8(machine, value):
+    cplatform.write_cr8(machine.g.platform, value)
     return ()
 
-# no devices yet, so there are no interrupts and nobody listens on the ports
-
 def x86_check_pending_irq(machine, _):
-    return Integer.fromint(-1)
+    return Integer.fromint(
+        rffi.cast(lltype.Signed, cplatform.check_pending_irq(machine.g.platform)))
 
 def x86_check_pending_smi(machine, _):
-    return False
+    return cplatform.check_pending_smi(machine.g.platform) != 0
 
 def x86_wait(machine, _):
     return ()
 
 def x86_port_in8(machine, port):
-    return r_uint(0xff)
+    return cplatform.port_in8(machine.g.platform, port)
 
 def x86_port_in16(machine, port):
-    return r_uint(0xffff)
+    return cplatform.port_in16(machine.g.platform, port)
 
 def x86_port_in32(machine, port):
-    return r_uint(0xffffffff)
+    return cplatform.port_in32(machine.g.platform, port)
+
+def _after_port_write(machine):
+    # the A20 gate is controlled by port 0x92 and by the keyboard controller
+    machine._reg_za20_enabled = cplatform.get_a20(machine.g.platform) != 0
 
 def x86_port_out8(machine, port, value):
+    cplatform.port_out8(machine.g.platform, port, value)
+    _after_port_write(machine)
     return ()
 
 def x86_port_out16(machine, port, value):
+    cplatform.port_out16(machine.g.platform, port, value)
+    _after_port_write(machine)
     return ()
 
 def x86_port_out32(machine, port, value):
+    cplatform.port_out32(machine.g.platform, port, value)
+    _after_port_write(machine)
     return ()
+
+# these two are only used for user programs
+
+def x86_software_interrupt(machine, vector):
+    raise UnimplementedExtern("software_interrupt")
+
+def x86_syscall(machine, rip, rflags):
+    raise UnimplementedExtern("syscall")
 
 
 # ____________________________________________________________
-# floating point status
+# floating point
 
 def x86_ldmxcsr(machine, value):
-    machine.g.mxcsr = value
+    cplatform.ldmxcsr(machine.g.platform, value)
     return ()
 
 def x86_stmxcsr(machine, _):
-    return machine.g.mxcsr
+    return cplatform.stmxcsr(machine.g.platform)
 
 def x86_take_fp_flags(machine, _):
-    res = machine.g.pending_fp_flags
-    machine.g.pending_fp_flags = r_uint(0)
-    return res
+    return cplatform.take_fp_flags(machine.g.platform)
 
 def x86_put_fp_flags(machine, flags):
-    machine.g.pending_fp_flags |= flags
+    cplatform.put_fp_flags(machine.g.platform, flags)
     return ()
 
 def x86_peek_x87_flags(machine, _):
-    return machine.g.pending_x87_flags
+    return cplatform.peek_x87_flags(machine.g.platform)
 
 def x86_take_x87_flags(machine, _):
-    res = machine.g.pending_x87_flags
-    machine.g.pending_x87_flags = r_uint(0)
-    return res
+    return cplatform.take_x87_flags(machine.g.platform)
 
+def _make_compare(func):
+    def compare(machine, arg0, arg1):
+        return outx86.Enum_zFPCompareResult.convert_from_uint(
+            func(machine, arg0, arg1))
+    compare.func_name = func.func_name
+    return compare
 
-# ____________________________________________________________
-# externs that are not implemented yet, mostly floating point operations
+def _make_classify(func):
+    def classify(machine, arg):
+        return outx86.Enum_zFPClass.convert_from_uint(func(machine, arg))
+    classify.func_name = func.func_name
+    return classify
 
-UNIMPLEMENTED = """
-f16_add f16_compare f16_div f16_fmadd f16_fmsub f16_fnmadd f16_fnmsub
-f16_getexp f16_getmant f16_max f16_min f16_mul f16_rcp f16_reduce
-f16_rndscale f16_rsqrt f16_scalef f16_sqrt f16_sub f16_to_f32 f16_to_f64
-f16_to_int16 f16_to_int16_trunc f16_to_int32 f16_to_int32_trunc f16_to_int64
-f16_to_int64_trunc f16_to_uint16 f16_to_uint16_trunc f16_to_uint32
-f16_to_uint32_trunc f16_to_uint64 f16_to_uint64_trunc f32_add f32_compare
-f32_div f32_exp2 f32_fixupimm f32_fmadd f32_fmsub f32_fnmadd f32_fnmsub
-f32_getexp f32_getmant f32_max f32_min f32_mul f32_rcp f32_rcp14 f32_rcp28
-f32_reduce f32_rndscale f32_round f32_rsqrt f32_rsqrt14 f32_rsqrt28
-f32_scalef f32_sqrt f32_sub f32_to_f16 f32_to_f64 f32_to_int32
-f32_to_int32_trunc f32_to_int64 f32_to_int64_trunc f32_to_uint32
-f32_to_uint32_trunc f32_to_uint64 f32_to_uint64_trunc f64_add f64_compare
-f64_div f64_exp2 f64_fixupimm f64_fmadd f64_fmsub f64_fnmadd f64_fnmsub
-f64_getexp f64_getmant f64_max f64_min f64_mul f64_rcp14 f64_rcp28
-f64_reduce f64_rndscale f64_round f64_rsqrt14 f64_rsqrt28 f64_scalef
-f64_sqrt f64_sub f64_to_f16 f64_to_f32 f64_to_int32 f64_to_int32_trunc
-f64_to_int64 f64_to_int64_trunc f64_to_uint32 f64_to_uint32_trunc
-f64_to_uint64 f64_to_uint64_trunc f80_2xm1 f80_abs f80_add f80_atan2 f80_chs
-f80_classify f80_compare f80_cos f80_div f80_extract_exponent
-f80_extract_significand f80_from_bcd f80_from_f32 f80_from_f64
-f80_from_int16 f80_from_int32 f80_from_int64 f80_ln_2 f80_log10_2
-f80_log2_10 f80_log2_e f80_mul f80_one f80_pi f80_prem f80_prem1 f80_round
-f80_scale f80_sin f80_sincos f80_sqrt f80_sub f80_tan f80_to_bcd f80_to_f32
-f80_to_f64 f80_to_int16 f80_to_int16_trunc f80_to_int32 f80_to_int32_trunc
-f80_to_int64 f80_to_int64_trunc f80_yl2x f80_yl2xp1 f80_zero int16_to_f16
-int32_to_f16 int32_to_f32 int32_to_f64 int64_to_f16 int64_to_f32
-int64_to_f64 software_interrupt syscall uint16_to_f16 uint32_to_f16
-uint32_to_f32 uint32_to_f64 uint64_to_f16 uint64_to_f32 uint64_to_f64
-vdpbf16ps_elem
-""".split()
+def _add_fp_externs():
+    for name, func in cplatform.make_fp_externs().iteritems():
+        if name in cplatform.COMPARISONS:
+            func = _make_compare(func)
+        elif name == "f80_classify":
+            func = _make_classify(func)
+        globals()["x86_" + name] = func
 
-def _make_unimplemented(name):
-    def unimplemented(machine, *args):
-        raise UnimplementedExtern(name)
-    unimplemented.func_name = "x86_" + name
-    return unimplemented
-
-for _name in UNIMPLEMENTED:
-    globals()["x86_" + _name] = _make_unimplemented(_name)
-del _name
+_add_fp_externs()
 
 
 # ____________________________________________________________
@@ -343,21 +368,46 @@ REGISTER_NAMES = [
     "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
 ]
 
-RUN_LIMIT, RUN_HALTED, RUN_FAULTED = range(3)
+RUN_LIMIT, RUN_HALTED, RUN_FAULTED, RUN_EXITED = range(4)
 
 PAGE_PRESENT_WRITABLE = r_uint(0x03)
 PAGE_LARGE = r_uint(0x80)
 
 helptext = """
-Usage: %s [options] <file>
+Usage: %s [options] -b <bios>
+       %s [options] <file>
 
-Load a file with raw x86-64 machine code into memory and run it in 64-bit mode
-until it executes a HLT instruction. There are no devices yet.
+Boot a BIOS image, or load a file with raw x86-64 machine code into memory and
+run it in 64-bit mode until it executes a HLT instruction. The serial port is
+connected to stdin and stdout.
 
+-b/--bios <file>        BIOS ROM image, eg SeaBIOS
+--vga-rom <file>        VGA BIOS image
+--hda <file>            disk image
+--cdrom <file>          CD-ROM image
+--fda <file>            floppy disk image
+--boot <order>          drives to boot from, a: floppy, c: hard disk, d: CD-ROM
+--bios-debug            print the debug output of the BIOS to stderr
+--print-screen          print the contents of the text screen at the end
+-m/--memory <n>         size of the RAM in MB (default 256)
+--ips <n>               million instructions per virtual second (default 1)
 -l/--inst-limit <n>     exit after n instructions
+-t/--time-limit <n>     exit after n virtual seconds
 --load-address <n>      physical and virtual address of the code (default 65536)
 --help                  print this information and exit
 """
+
+
+def read_file(filename):
+    fd = os.open(filename, os.O_RDONLY, 0777)
+    chunks = []
+    while 1:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(fd)
+    return "".join(chunks)
 
 
 def get_main(outx86module):
@@ -365,9 +415,10 @@ def get_main(outx86module):
     outx86 = outx86module
 
     class Machine(outx86module.Machine):
-        def __init__(self):
+        def __init__(self, ram_size=DEFAULT_RAM_SIZE):
             outx86module.Machine.__init__(self)
-            self.g = Globals()
+            self.g = Globals(ram_size)
+            self.instruction_count = 0
 
         def enable_all_features(self):
             # same as enable_all_features in sail-x86's x86-helpers.h
@@ -408,6 +459,48 @@ def get_main(outx86module):
                 self._reg_zGPR[i] = r_uint(0)
             self._reg_zGPR[RSP] = r_uint(0x80000)
 
+        def init_bios(self):
+            """ Set up real mode at the reset vector, like init_cpu_state_bios
+            in sail-x86's x86-reset.h. """
+            outx86module.func_zinitializze_registers(self, ())
+            self.enable_all_features()
+            x86_tlb_flush(self, ())
+            self._reg_zsystem_mode = True
+            self._reg_zcur_mode = outx86module.Enum_zProcessorMode.zRealMode
+            self._reg_zcur_cpl = 0
+            self._reg_zCR0 = r_uint(0x30) # ET + NE
+            self._reg_zCR4 = r_uint(0)
+            self._reg_zEFER = r_uint(0)
+            for i in range(6):
+                self._reg_zSegReg[i] = r_uint(0)
+                cache = self._reg_zSegCache[i]
+                cache.zseg_base = r_uint(0)
+                cache.zseg_limit = r_uint(0xffff)
+                cache.zseg_present = r_uint(1)
+                cache.zseg_s = r_uint(1)
+                cache.zseg_type = r_uint(0x3) # data, writable, accessed
+                cache.zseg_dpl = 0
+                cache.zseg_db = r_uint(0)
+                cache.zseg_l = r_uint(0)
+                cache.zseg_g = r_uint(0)
+            self._reg_zIDTR_limit = r_uint(0x3ff)
+            for i in range(16):
+                self._reg_zGPR[i] = r_uint(0)
+            self._reg_zSegReg[SEG_CS] = r_uint(0xf000)
+            self._reg_zSegCache[SEG_CS].zseg_base = r_uint(0xffff0000)
+            self._reg_zSegCache[SEG_CS].zseg_type = r_uint(0xb) # code, readable
+            self._reg_zRIP = r_uint(0xfff0)
+            cplatform.set_a20(self.g.platform, r_uint(1))
+            self._reg_za20_enabled = True
+
+        def load_bios(self, rom):
+            with rffi.scoped_nonmovingbuffer(rom) as buf:
+                cplatform.load_rom(self.g.platform, buf, r_uint(len(rom)))
+
+        def load_vga_bios(self, rom):
+            with rffi.scoped_nonmovingbuffer(rom) as buf:
+                cplatform.load_vga_rom(self.g.platform, buf, r_uint(len(rom)))
+
         def load_code(self, addr, code):
             for i in range(len(code)):
                 _phys_write_byte(self, addr + r_uint(i), r_uint(ord(code[i])))
@@ -418,11 +511,16 @@ def get_main(outx86module):
                 # step catches all the exceptions that instructions can throw
                 print "internal error: uncaught Sail exception"
                 raise ValueError
-            self.g.tsc += 1
 
-        def run(self, limit):
-            """ run until HLT, a fault, or until limit instructions were
-            executed (no limit if it is 0). returns how it ended. """
+        def run(self, limit, time_limit=0):
+            """ run until HLT (in system mode only if interrupts are disabled),
+            a fault, or until limit instructions were executed or the TSC has
+            reached time_limit (no limit if they are 0). returns how it ended.
+            """
+            platform = self.g.platform
+            deadline = r_uint(time_limit)
+            if time_limit == 0:
+                deadline = r_uint(-1)
             count = 0
             result = RUN_LIMIT
             while limit == 0 or count < limit:
@@ -431,9 +529,24 @@ def get_main(outx86module):
                     result = RUN_FAULTED
                     break
                 count += 1
+                attention = cplatform.after_instruction(platform)
                 if (self._reg_zsystem_state ==
                         outx86module.Enum_zSystemState.zSysHalted):
-                    result = RUN_HALTED
+                    if not self._reg_zsystem_mode or self._reg_zIF_flag == 0:
+                        result = RUN_HALTED
+                        break
+                    if not cplatform.wait_for_interrupt(platform, deadline):
+                        break
+                    self._reg_zsystem_state = (
+                        outx86module.Enum_zSystemState.zSysRunning)
+                if attention:
+                    if cplatform.should_exit(platform):
+                        result = RUN_EXITED
+                        break
+                    if cplatform.take_reboot(platform):
+                        os.write(2, "reboot after %d instructions\n" % count)
+                        self.init_bios()
+                if (count & 0xfff) == 0 and cplatform.get_tsc(platform) >= deadline:
                     break
             self.instruction_count = count
             return result
@@ -442,6 +555,24 @@ def get_main(outx86module):
             print "rip 0x%x" % self._reg_zRIP
             for i in range(16):
                 print "%s 0x%x" % (REGISTER_NAMES[i], self._reg_zGPR[i])
+            print "cs 0x%x, base 0x%x" % (
+                self._reg_zSegReg[SEG_CS], self._reg_zSegCache[SEG_CS].zseg_base)
+
+        def screen_lines(self):
+            """ the lines on the text screen, without trailing spaces """
+            res = []
+            for row in range(25):
+                chars = ["\x00"] * 80
+                length = 0
+                for col in range(80):
+                    num = intmask(cplatform.screen_char(
+                        self.g.platform, r_uint(row), r_uint(col)))
+                    char = chr(num) if 32 <= num < 127 else " "
+                    chars[col] = char
+                    if char != " ":
+                        length = col + 1
+                res.append("".join(chars[:length]))
+            return res
 
     def main(argv):
         try:
@@ -456,42 +587,89 @@ def get_main(outx86module):
             print "ERROR [errno %d]" % (e.errno, )
             return 1
 
+    def _parse_int_arg(argv, shortname, longname, default):
+        arg = parse_args(argv, shortname, longname)
+        if not arg:
+            return default
+        return int(arg)
+
+    def _open_image(platform, func, filename):
+        with rffi.scoped_str2charp(filename) as buf:
+            if not func(platform, buf):
+                print "ERROR: could not open image", filename
+                return False
+        return True
+    _open_image._annspecialcase_ = "specialize:arg(1)"
+
     def _main(argv):
         if parse_flag(argv, "--help"):
-            print helptext % argv[0]
+            print helptext % (argv[0], argv[0])
             return 0
-        limit = 0
-        str_limit = parse_args(argv, "-l", "--inst-limit")
-        if str_limit:
-            limit = int(str_limit)
-        address = 0x10000
-        str_address = parse_args(argv, "--load-address")
-        if str_address:
-            address = int(str_address)
-        if len(argv) != 2:
-            print helptext % argv[0]
+        limit = _parse_int_arg(argv, "-l", "--inst-limit", 0)
+        time_limit = _parse_int_arg(argv, "-t", "--time-limit", 0)
+        address = _parse_int_arg(argv, "--load-address", "--load-address", 0x10000)
+        ram_mb = _parse_int_arg(argv, "-m", "--memory", 256)
+        ips = _parse_int_arg(argv, "--ips", "--ips", 1)
+        bios = parse_args(argv, "-b", "--bios")
+        vga_rom = parse_args(argv, "--vga-rom", "--vga-rom")
+        hda = parse_args(argv, "--hda", "--hda")
+        cdrom = parse_args(argv, "--cdrom", "--cdrom")
+        fda = parse_args(argv, "--fda", "--fda")
+        boot_order = parse_args(argv, "--boot", "--boot")
+        bios_debug = parse_flag(argv, "--bios-debug")
+        print_screen = parse_flag(argv, "--print-screen")
+        if len(argv) != (1 if bios else 2):
+            print helptext % (argv[0], argv[0])
             return 1
-        fd = os.open(argv[1], os.O_RDONLY, 0777)
-        chunks = []
-        while 1:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        os.close(fd)
+        if ram_mb < 2 or ram_mb > MAX_RAM_SIZE >> 20:
+            print "ERROR: the memory size must be between 2 and %d MB" % (
+                MAX_RAM_SIZE >> 20)
+            return 1
+        if ips <= 0:
+            print "ERROR: --ips must be positive"
+            return 1
 
-        machine = Machine()
-        machine.init_long_mode()
-        machine.load_code(r_uint(address), "".join(chunks))
-        machine._reg_zRIP = r_uint(address)
-        result = machine.run(limit)
+        machine = Machine(ram_mb << 20)
+        platform = machine.g.platform
+        cplatform.set_ips(platform, r_uint(ips))
+        if bios:
+            if bios_debug:
+                cplatform.set_bios_debug(platform, r_uint(1))
+            machine.load_bios(read_file(bios))
+            if vga_rom:
+                machine.load_vga_bios(read_file(vga_rom))
+            if hda and not _open_image(platform, cplatform.open_hda, hda):
+                return 1
+            if cdrom and not _open_image(platform, cplatform.open_cdrom, cdrom):
+                return 1
+            if fda and not _open_image(platform, cplatform.open_fda, fda):
+                return 1
+            if cdrom and not boot_order:
+                boot_order = "d"
+            if boot_order:
+                with rffi.scoped_str2charp(boot_order) as buf:
+                    cplatform.set_boot_order(platform, buf)
+            cplatform.connect_stdin(platform)
+            machine.init_bios()
+        else:
+            machine.init_long_mode()
+            machine.load_code(r_uint(address), read_file(argv[1]))
+            machine._reg_zRIP = r_uint(address)
+        result = machine.run(limit, time_limit * 1000000000)
+        if print_screen:
+            print "-" * 80
+            for line in machine.screen_lines():
+                print line
+            print "-" * 80
         if result == RUN_HALTED:
             print "HALTED"
         elif result == RUN_FAULTED:
             print "FAULT: vector %d, error code 0x%x" % (
                 machine._reg_zfault_vector, machine._reg_zfault_error_code)
+        elif result == RUN_EXITED:
+            print "guest turned the machine off"
         else:
-            print "instruction limit reached"
+            print "limit reached"
         print "instructions: %d" % machine.instruction_count
         machine.print_registers()
         if result == RUN_FAULTED:

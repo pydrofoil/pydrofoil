@@ -1,4 +1,6 @@
+import math
 import os
+import struct
 import pytest
 
 from rpython.rlib.rarithmetic import r_uint
@@ -62,10 +64,27 @@ def test_memory_roundtrip(numbytes, addr):
 def test_memory_outside_of_ram():
     m = FakeMachine()
     end = m.g.ram_size
-    supportcodex86.phys_write(m, end - 2, 4, r_uint(0x11223344))
-    assert supportcodex86.phys_read(m, end - 2, 4) == 0xffff3344
+    supportcodex86.phys_write(m, end, 4, r_uint(0x11223344))
     assert supportcodex86.phys_read(m, end, 8) == M64
-    assert supportcodex86.phys_read(m, r_uint(M64 - 3), 8) == 0x00000000ffffffff
+
+
+def test_tlb(x86main):
+    from x86.generated import outx86
+    m = FakeMachine()
+    none = outx86.Union_zoptionzIbzK_zNonezIbzK.singleton
+    addr = r_uint(0xffff800000123456)
+    lookup = supportcodex86.x86_tlb_lookup
+    assert lookup(m, addr, False) is none
+    supportcodex86.x86_tlb_insert(m, addr, r_uint(0x42456), False)
+    assert lookup(m, addr + 1, False).a.touint() == 0x42457
+    assert lookup(m, addr, True) is none # only valid for reads
+    assert lookup(m, addr + 0x1000, False) is none
+    assert lookup(m, addr + 0x400000, False) is none # same index
+    supportcodex86.x86_tlb_insert(m, addr, r_uint(0x42456), True)
+    assert lookup(m, addr, True).a.touint() == 0x42456
+    assert lookup(m, addr, False).a.touint() == 0x42456
+    supportcodex86.x86_tlb_flush(m, ())
+    assert lookup(m, addr, False) is none
 
 
 # instructions
@@ -161,6 +180,94 @@ def test_sse_integer(machine):
     assert run(machine, code, rax=M64, rbx=6) == RUN_HALTED
     assert supportcodex86.phys_read(machine, r_uint(0x20000), 8) == 5
     assert supportcodex86.phys_read(machine, r_uint(0x20008), 8) == 5
+
+
+def test_sse_double(machine):
+    # movq xmm0, rax; movq xmm1, rbx; addsd xmm0, xmm1; movq rcx, xmm0; hlt
+    code = ("\x66\x48\x0f\x6e\xc0\x66\x48\x0f\x6e\xcb\xf2\x0f\x58\xc1"
+            "\x66\x48\x0f\x7e\xc1\xf4")
+    assert run(machine, code, rax=0x3ff8000000000000, # 1.5
+               rbx=0x4002000000000000) == RUN_HALTED # 2.25
+    assert machine._reg_zGPR[RCX] == 0x400e000000000000 # 3.75
+
+
+@pytest.mark.parametrize("a, b, zf, cf", [
+    (0x3ff0000000000000, 0x4000000000000000, 0, 1), # 1.0 < 2.0
+    (0x4000000000000000, 0x3ff0000000000000, 0, 0),
+    (0x3ff0000000000000, 0x3ff0000000000000, 1, 0),
+    (0x7ff8000000000000, 0x3ff0000000000000, 1, 1), # nan
+])
+def test_sse_compare(machine, a, b, zf, cf):
+    # movq xmm0, rax; movq xmm1, rbx; ucomisd xmm0, xmm1; setz cl; setc dl; hlt
+    code = ("\x66\x48\x0f\x6e\xc0\x66\x48\x0f\x6e\xcb\x66\x0f\x2e\xc1"
+            "\x0f\x94\xc1\x0f\x92\xc2\xf4")
+    assert run(machine, code, rax=a, rbx=b) == RUN_HALTED
+    assert machine._reg_zGPR[RCX] == zf
+    assert machine._reg_zGPR[RDX] == cf
+
+
+def test_x87(machine):
+    # fninit; fldpi; fld1; faddp; fstp qword [0x20000]; hlt
+    code = "\xdb\xe3\xd9\xeb\xd9\xe8\xde\xc1\xdd\x1c\x25\x00\x00\x02\x00\xf4"
+    assert run(machine, code) == RUN_HALTED
+    res = supportcodex86.phys_read(machine, r_uint(0x20000), 8)
+    assert struct.unpack("d", struct.pack("Q", res))[0] == math.pi + 1
+
+
+# real mode, devices
+
+def test_reset_vector(x86main):
+    machine = x86main._machinecls()
+    rom = ["\xf4"] * 0x10000
+    # at f000:0000: mov ax, 0x1234; mov [0x600], ax; hlt
+    rom[:7] = "\xb8\x34\x12\xa3\x00\x06\xf4"
+    rom[0xfff0:0xfff5] = "\xea\x00\x00\x00\xf0" # jmp 0xf000:0
+    machine.load_bios("".join(rom))
+    machine.init_bios()
+    assert machine.run(100) == RUN_HALTED
+    assert supportcodex86.phys_read(machine, r_uint(0x600), 2) == 0x1234
+    assert machine._reg_zSegCache[supportcodex86.SEG_CS].zseg_base == 0xf0000
+    assert machine.instruction_count == 4
+
+
+def test_real_mode_far_call(x86main):
+    machine = x86main._machinecls()
+    rom = ["\xf4"] * 0x10000
+    # push 0xf000; push 0x100; lcall [esp]; hlt
+    code = "\x68\x00\xf0\x68\x00\x01\x67\xff\x1c\x24\xf4"
+    rom[:len(code)] = code
+    rom[0x100:0x104] = "\xb3\x42\xcb\xf4" # mov bl, 0x42; lret
+    rom[0xfff0:0xfff5] = "\xea\x00\x00\x00\xf0" # jmp 0xf000:0
+    machine.load_bios("".join(rom))
+    machine.init_bios()
+    machine._reg_zGPR[RSP] = r_uint(0x7000)
+    assert machine.run(100) == RUN_HALTED
+    assert machine._reg_zGPR[RBX] == 0x42
+    assert machine._reg_zRIP == len(code)
+
+
+def test_timer_interrupt(x86main):
+    machine = x86main._machinecls()
+    rom = ["\xf4"] * 0x10000
+    code = (
+        "\x31\xc0\x8e\xd8\x8e\xd0\xbc\x00\x70" # ax = ds = ss = 0, sp = 0x7000
+        "\xc7\x06\x20\x00\x00\x01" # mov word [0x20], 0x100
+        "\xc7\x06\x22\x00\x00\xf0" # mov word [0x22], 0xf000
+        "\xb0\x11\xe6\x20\xb0\x08\xe6\x21" # PIC: ICW1, ICW2 (vector 8)
+        "\xb0\x04\xe6\x21\xb0\x01\xe6\x21" # ICW3, ICW4
+        "\xb0\xfe\xe6\x21" # only enable IRQ 0
+        "\xb0\x34\xe6\x43\xb0\x00\xe6\x40\xb0\x10\xe6\x40" # PIT: 0x1000
+        "\xfb\xf4" # sti; hlt
+        "\xfa\xf4" # cli; hlt
+    )
+    rom[:len(code)] = code
+    rom[0x100:0x106] = "\xbb\x42\x00\xcf\xf4\xf4" # mov bx, 0x42; iret
+    rom[0xfff0:0xfff5] = "\xea\x00\x00\x00\xf0" # jmp 0xf000:0
+    machine.load_bios("".join(rom))
+    machine.init_bios()
+    assert machine.run(1000) == RUN_HALTED
+    assert machine._reg_zGPR[RBX] == 0x42
+    assert machine._reg_zRIP == len(code)
 
 
 def test_main(x86main, tmpdir, capsys):

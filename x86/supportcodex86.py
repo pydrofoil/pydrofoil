@@ -581,6 +581,33 @@ def patch_fetch(outx86, name):
     setattr(outx86, name, patched)
 
 
+def eval_cc(machine, cc):
+    """ Evaluate a condition code. The version of the model computes all 16
+    conditions and then picks one of them. cc is part of the opcode, so it's a
+    constant for the JIT. """
+    assert 0 <= cc <= 15
+    kind = cc >> 1
+    if kind == 0:
+        res = machine._reg_zOF
+    elif kind == 1:
+        res = machine._reg_zCF
+    elif kind == 2:
+        res = machine._reg_zZF
+    elif kind == 3:
+        res = machine._reg_zCF | machine._reg_zZF
+    elif kind == 4:
+        res = machine._reg_zSF
+    elif kind == 5:
+        res = machine._reg_zPF
+    else:
+        res = machine._reg_zSF ^ machine._reg_zOF
+        if kind == 7:
+            res |= machine._reg_zZF
+    if cc & 1:
+        res ^= r_uint(1)
+    return res
+
+
 def get_main(outx86module):
     global outx86
     outx86 = outx86module
@@ -588,6 +615,7 @@ def get_main(outx86module):
     # these are all the variants that are used for fetching
     for size in ["8", "16", "32", "i"]:
         patch_fetch(outx86module, "func_zread_mem_linear_specialized_%s_o_o" % size)
+    outx86module.func_zeval_cc = eval_cc
     # The JIT does not look into functions with loops by default. These have short
     # loops and are used by (almost) every instruction. decode_execute is split
     # into several functions, one of them contains the loop of ENTER.

@@ -325,3 +325,18 @@ def test_tsc_is_exact(machine):
     assert run(machine, "\x0f\x31\x89\xc3\x90\x90\x0f\x31\xf4") == RUN_HALTED
     # 1000 cycles per instruction
     assert machine._reg_zGPR[RAX] - machine._reg_zGPR[RBX] == 4000
+
+def test_eval_cc(machine):
+    # compare our version with the one from the model
+    model_eval_cc, = [t[2] for t in machine._all_functions
+                      if t[0] == "func_zeval_cc"]
+    assert supportcodex86.outx86.func_zeval_cc is supportcodex86.eval_cc
+    assert model_eval_cc is not supportcodex86.eval_cc
+    for flags in range(32):
+        machine._reg_zCF = r_uint(flags & 1)
+        machine._reg_zPF = r_uint((flags >> 1) & 1)
+        machine._reg_zZF = r_uint((flags >> 2) & 1)
+        machine._reg_zSF = r_uint((flags >> 3) & 1)
+        machine._reg_zOF = r_uint((flags >> 4) & 1)
+        for cc in range(16):
+            assert supportcodex86.eval_cc(machine, cc) == model_eval_cc(machine, cc)

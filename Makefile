@@ -388,6 +388,10 @@ isla/isla-sail/plugin.cmxs: sail/_opam/bin/sail isla/isla-sail/Makefile ## build
 pydrofoil-x86-test: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Run the x86 emulator unit tests
 	PYTHONPATH=. ./pypy_binary/bin/python pypy2/pytest.py -v x86/
 
+.PHONY: pydrofoil-x86
+pydrofoil-x86: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Build the Pydrofoil x86 emulator
+	PYTHONPATH=. ./pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -Ojit --output=pydrofoil-x86 x86/targetx86.py
+
 .PHONY: pydrofoil-x86-nojit
 pydrofoil-x86-nojit: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Build the Pydrofoil x86 emulator, without a JIT
 	PYTHONPATH=. ./pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -O2 --output=pydrofoil-x86-nojit x86/targetx86.py

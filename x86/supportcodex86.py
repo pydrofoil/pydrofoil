@@ -1,4 +1,5 @@
 import os
+import sys
 
 from rpython.rlib import jit
 from rpython.rlib.rarithmetic import r_uint, intmask
@@ -43,6 +44,7 @@ class Globals(BaseGlobals):
     _immutable_fields_ = ["platform", "ram", "ram_size", "tlb_tags", "tlb_pages"]
 
     # see the section about devices below
+    instructions = 0 # does not include steps
     steps = 0
     next_event = 1
     devices_touched = True
@@ -196,6 +198,14 @@ def x86_read_mem(machine, addr, numbits):
     numbytes = _bytes_from_bits(numbits)
     if numbytes <= 8:
         return bitvector.from_ruint(numbits, phys_read(machine, addr, numbytes))
+    return _read_mem_wide(machine, addr, numbytes)
+
+
+# The width is determined by the instruction, therefore it's constant in a trace
+# and the loops can be unrolled.
+
+@jit.unroll_safe
+def _read_mem_wide(machine, addr, numbytes):
     topsize = _topmost_word_size(numbytes)
     offset = numbytes - topsize
     res = bitvector.from_ruint(
@@ -212,14 +222,19 @@ def x86_write_mem(machine, addr, numbits, data):
     assert data.size() == numbits
     if numbytes <= 8:
         phys_write(machine, addr, numbytes, data.touint())
-        return ()
+    else:
+        _write_mem_wide(machine, addr, numbytes, data)
+    return ()
+
+
+@jit.unroll_safe
+def _write_mem_wide(machine, addr, numbytes, data):
     offset = 0
     while offset < numbytes:
         size = min(8, numbytes - offset)
         word = data.subrange_unwrapped_res((offset + size) * 8 - 1, offset * 8)
         phys_write(machine, addr + r_uint(offset), size, word)
         offset += size
-    return ()
 
 
 def _translate_all(machine, addr, numbytes, access):
@@ -320,6 +335,7 @@ def update_time(machine):
     if g.steps:
         cplatform.advance(g.platform, r_uint(g.steps))
         g.next_event -= g.steps
+        g.instructions += g.steps
         g.steps = 0
 
 def touch_devices(machine):
@@ -524,6 +540,7 @@ connected to stdin and stdout.
 --ips <n>               million instructions per virtual second (default 1)
 -l/--inst-limit <n>     exit after n instructions
 -t/--time-limit <n>     exit after n virtual seconds
+--jit <options>         set options of the JIT, eg --jit off
 --load-address <n>      physical and virtual address of the code (default 65536)
 --help                  print this information and exit
 """
@@ -571,11 +588,34 @@ def get_main(outx86module):
     # these are all the variants that are used for fetching
     for size in ["8", "16", "32", "i"]:
         patch_fetch(outx86module, "func_zread_mem_linear_specialized_%s_o_o" % size)
+    # The JIT does not look into functions with loops by default. These have short
+    # loops and are used by (almost) every instruction. decode_execute is split
+    # into several functions, one of them contains the loop of ENTER.
+    unroll = ("func_zdecode_execute", "zdecode_execute_next_",
+              "func_zinsn_breakpoint_matches", "func_zscan_prefixes",
+              "func_znote_data_access", "func_zcheck_crossing_pages")
+    for name in dir(outx86module):
+        if name.startswith(unroll):
+            getattr(outx86module, name)._jit_unroll_safe_ = True
+
+    def get_printable_location(rip, cs_base, mode, cs_db, g):
+        return "x86 0x%x cs base 0x%x mode %d db %d" % (
+            rip, cs_base, mode, intmask(cs_db))
+
+    driver = jit.JitDriver(
+        get_printable_location=get_printable_location,
+        greens=["rip", "cs_base", "mode", "cs_db", "g"],
+        reds=["end", "deadline", "machine"],
+        name="x86",
+        is_recursive=True)
 
     class Machine(outx86module.Machine):
         def __init__(self, ram_size=DEFAULT_RAM_SIZE):
-            outx86module.Machine.__init__(self)
+            # like the __init__ of the base class, but that would allocate
+            # Globals with the default size
+            self.l = outx86module.Machine.l
             self.g = Globals(ram_size)
+            outx86module.func_zinitializze_registers(self, ())
             self.instruction_count = 0
 
         def enable_all_features(self):
@@ -675,47 +715,96 @@ def get_main(outx86module):
             a fault, or until limit instructions were executed or the TSC has
             reached time_limit (no limit if they are 0). returns how it ended.
             """
-            platform = self.g.platform
+            g = self.g
             deadline = r_uint(time_limit)
             if time_limit == 0:
                 deadline = r_uint(-1)
-            count = 0
-            result = RUN_LIMIT
+            start = g.instructions
+            end = start + limit
+            if limit == 0:
+                end = sys.maxint
+            g.next_event = 1
+            result = self._run(end, deadline)
+            update_time(self)
+            self.instruction_count = g.instructions - start
+            return result
+
+        def _run(self, end, deadline):
             g = self.g
-            while limit == 0 or count < limit:
+            while 1:
+                # the parts of the state that instruction decoding depends on.
+                # in long mode the base of CS is ignored
+                cs = self._reg_zSegCache[SEG_CS]
+                mode = self._reg_zcur_mode
+                cs_base = cs.zseg_base
+                if mode == outx86module.Enum_zProcessorMode.zLongMode:
+                    cs_base = r_uint(0)
+                rip = self._reg_zRIP
+                driver.jit_merge_point(
+                    rip=rip, cs_base=cs_base, mode=mode, cs_db=cs.zseg_db, g=g,
+                    machine=self, end=end, deadline=deadline)
+                # doesn't change anything, but tells the JIT that the registers
+                # have the (constant) values of the green variables
+                self._reg_zRIP = rip
+                self._reg_zcur_mode = mode
+                # these rarely change
+                jit.promote(self._reg_zsystem_mode)
+                jit.promote(self._reg_zcur_cpl)
+                jit.promote(self._reg_zCR0)
+                jit.promote(self._reg_zCR4)
+                jit.promote(self._reg_zEFER)
+                jit.promote(self._reg_zDR7)
+                jit.promote(self._reg_za20_enabled)
                 self.step()
                 if self._reg_zfault_pending:
-                    result = RUN_FAULTED
-                    break
-                count += 1
+                    return RUN_FAULTED
                 g.steps += 1
-                halted = (self._reg_zsystem_state ==
-                    outx86module.Enum_zSystemState.zSysHalted)
-                if g.steps < g.next_event and not halted:
-                    continue
-                attention = update_devices(self)
-                if halted:
-                    if not self._reg_zsystem_mode or self._reg_zIF_flag == 0:
-                        result = RUN_HALTED
-                        break
-                    if not cplatform.wait_for_interrupt(platform, deadline):
-                        break
-                    touch_devices(self)
-                    g.need_irq_check = True
-                    self._reg_zsystem_state = (
-                        outx86module.Enum_zSystemState.zSysRunning)
-                if attention:
-                    if cplatform.should_exit(platform):
-                        result = RUN_EXITED
-                        break
-                    if cplatform.take_reboot(platform):
-                        os.write(2, "reboot after %d instructions\n" % count)
-                        self.init_bios()
-                if cplatform.get_tsc(platform) >= deadline:
-                    break
-            update_time(self)
-            self.instruction_count = count
-            return result
+                if (g.steps >= g.next_event or self._reg_zsystem_state ==
+                        outx86module.Enum_zSystemState.zSysHalted):
+                    result = self._between_instructions(end, deadline)
+                    if result >= 0:
+                        return result
+                if rip >= self._reg_zRIP: # backward jump
+                    cs = self._reg_zSegCache[SEG_CS]
+                    mode = self._reg_zcur_mode
+                    cs_base = cs.zseg_base
+                    if mode == outx86module.Enum_zProcessorMode.zLongMode:
+                        cs_base = r_uint(0)
+                    driver.can_enter_jit(
+                        rip=self._reg_zRIP, cs_base=cs_base, mode=mode,
+                        cs_db=cs.zseg_db, g=g, machine=self, end=end,
+                        deadline=deadline)
+
+        @jit.dont_look_inside
+        def _between_instructions(self, end, deadline):
+            """ Called when there is an event or if the CPU is halted. Returns
+            a RUN_* constant, or -1 to continue. """
+            g = self.g
+            platform = g.platform
+            attention = update_devices(self)
+            if (self._reg_zsystem_state ==
+                    outx86module.Enum_zSystemState.zSysHalted):
+                if not self._reg_zsystem_mode or self._reg_zIF_flag == 0:
+                    return RUN_HALTED
+                if not cplatform.wait_for_interrupt(platform, deadline):
+                    return RUN_LIMIT
+                touch_devices(self)
+                g.need_irq_check = True
+                self._reg_zsystem_state = (
+                    outx86module.Enum_zSystemState.zSysRunning)
+            if attention:
+                if cplatform.should_exit(platform):
+                    return RUN_EXITED
+                if cplatform.take_reboot(platform):
+                    os.write(2, "reboot after %d instructions\n" % g.instructions)
+                    self.init_bios()
+            if cplatform.get_tsc(platform) >= deadline:
+                return RUN_LIMIT
+            remaining = end - g.instructions
+            if remaining <= 0:
+                return RUN_LIMIT
+            g.next_event = min(g.next_event, remaining)
+            return -1
 
         def print_registers(self):
             print "rip 0x%x" % self._reg_zRIP
@@ -771,6 +860,14 @@ def get_main(outx86module):
         if parse_flag(argv, "--help"):
             print helptext % (argv[0], argv[0])
             return 0
+        jit.set_param(None, "trace_limit", 50000)
+        jitopts = parse_args(argv, "--jit", "--jit")
+        if jitopts:
+            try:
+                jit.set_user_param(None, jitopts)
+            except ValueError:
+                print "ERROR: invalid JIT option"
+                return 1
         limit = _parse_int_arg(argv, "-l", "--inst-limit", 0)
         time_limit = _parse_int_arg(argv, "-t", "--time-limit", 0)
         address = _parse_int_arg(argv, "--load-address", "--load-address", 0x10000)

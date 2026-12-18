@@ -1,3 +1,4 @@
+from rpython.rlib.rarithmetic import r_uint
 import pytest
 from pydrofoil.makecode import *
 
@@ -387,3 +388,36 @@ fn zinitializze_registers(zgsz32) {
     wrong = bitvector.from_bigint(80, rbigint.fromlong(value + 1))
     with pytest.raises(supportcode.SailError):
         d['func_zmain'](machine, wrong)
+
+
+def test_new_sail_struct_result_constructed_in_place():
+    s = """
+struct ztup {
+  ztup0: %bv64,
+  ztup1: %bv16
+}
+
+val zmain : (%bv64, %bv16) ->  %struct ztup
+
+fn zmain(zx, zy) {
+  return.ztup0 = zx `0 1:1-1:2;
+  return.ztup1 = zy `0 1:1-1:2;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    d = {}
+    res = py.code.Source(res)
+    exec res.compile() in d
+    machine = d['Machine']()
+    res = d['func_zmain'](machine, r_uint(0x1234), r_uint(0x42))
+    assert res.ztup0 == 0x1234
+    assert res.ztup1 == 0x42

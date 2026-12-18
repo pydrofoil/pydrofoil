@@ -231,6 +231,23 @@ class SSABuilder(object):
             graph.view()
         return graph
 
+    def _assigns_to_fields_of_return(self):
+        # newer Sail versions construct struct results in place, like this:
+        #     return.field1 = ...
+        #     return.field2 = ...
+        # there is no declaration for return, so it must be allocated
+        for block in self.blocks.itervalues():
+            for op in block:
+                if isinstance(op, parse.GeneralAssignment):
+                    op = op.lhs
+                if (
+                    isinstance(op, parse.StructElementAssignment)
+                    and isinstance(op.obj, parse.Var)
+                    and op.obj.name == "return"
+                ):
+                    return True
+        return False
+
     def _setup_variable_map(self, entry, pc):
         loopblock = False
         for prevpc in entry:
@@ -255,9 +272,15 @@ class SSABuilder(object):
                         arg = self.variable_map[var] = Argument(var, typ)
                         self.args.append(arg)
             if isinstance(self.functionast.resolved_type, types.Function):
-                self.variable_map["return"] = DefaultValue(
-                    self.functionast.resolved_type.restype
-                )
+                restype = self.functionast.resolved_type.restype
+                if isinstance(
+                    restype, types.Struct
+                ) and self._assigns_to_fields_of_return():
+                    self.variable_map["return"] = self._addop(
+                        Allocate(restype, None)
+                    )
+                else:
+                    self.variable_map["return"] = DefaultValue(restype)
             else:
                 self.variable_map["return"] = None
 
@@ -410,6 +433,7 @@ class SSABuilder(object):
                 lastfield = op.fields[-1]
                 firstfields = op.fields[:-1]
                 obj = self._get_arg(op.obj)
+                assert not isinstance(obj, DefaultValue)
                 typ = obj.resolved_type
                 for field in firstfields:
                     typ = typ.internalfieldtyps[field]
@@ -459,6 +483,7 @@ class SSABuilder(object):
                     lastfield = op.lhs.fields[-1]
                     firstfields = op.lhs.fields[:-1]
                     obj = self._get_arg(op.lhs.obj)
+                    assert not isinstance(obj, DefaultValue)
                     typ = obj.resolved_type
                     for field in firstfields:
                         typ = typ.internalfieldtyps[field]

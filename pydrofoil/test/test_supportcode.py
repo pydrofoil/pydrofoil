@@ -2630,3 +2630,16 @@ def test_efficient_append64(monkeypatch):
     v1 = GenericBitVector(128, [r_uint(0), r_uint(0xA9E3)])
     res = v1.append_64(r_uint(0x04FB))
     assert res.data == [r_uint(0x04FB), r_uint(0), r_uint(0xA9E3)]
+
+
+@given(
+    strategies.integers(0, 2**64 - 1),
+    strategies.integers(0, 63),
+    strategies.integers(0, 1),
+)
+def test_update_fbits(value, index, element):
+    res = supportcode.zupdate_fbits("dummy", r_uint(value), index, r_uint(element))
+    assert isinstance(res, r_uint)
+    for i in range(64):
+        expected = element if i == index else (value >> i) & 1
+        assert (int(res) >> i) & 1 == expected

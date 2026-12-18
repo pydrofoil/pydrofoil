@@ -747,6 +747,8 @@ def get_main(outx86module):
                 # have the (constant) values of the green variables
                 self._reg_zRIP = rip
                 self._reg_zcur_mode = mode
+                # tell the JIT that self.g is the green variable g
+                jit.promote(self.g)
                 # these rarely change
                 jit.promote(self._reg_zsystem_mode)
                 jit.promote(self._reg_zcur_cpl)

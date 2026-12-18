@@ -494,10 +494,8 @@ def vector_access_bv_i(machine, bv, index):
 @purefunction
 def zupdate_fbits(machine, fb, index, element):
     assert 0 <= index < 64
-    if element:
-        return fb | (r_uint(1) << index)
-    else:
-        return fb & ~(r_uint(1) << index)
+    # element is 0 or 1. don't branch on it, the JIT would turn that into a guard
+    return (fb & ~(r_uint(1) << index)) | (element << index)
 
 
 @unwrap("o i i o")

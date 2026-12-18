@@ -1744,7 +1744,6 @@ def convert_sail_assert_to_exception(graph, codegen):
 
 
 def duplicate_end_blocks(graph, codegen):
-    assert not graph.has_loop
     # make sure that all end blocks have exactly one predecessor.
     # not used by default, but graph splitting needs it
     def should_duplicate(block):

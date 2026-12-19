@@ -396,3 +396,34 @@ def test_page_fault_128_bit_read(machine, prefix):
     # movdqa/movdqu xmm0, [rbx]
     run(machine, prefix + "\x0f\x6f\x03", limit=1, rbx=0x40000000)
     assert machine._reg_zCR2 == 0x40000000
+
+
+@pytest.mark.parametrize("vector_length", [0, 1, 2])
+@pytest.mark.parametrize("elem_bytes, p1", [
+    (1, "\x7f"), (2, "\xff"), (4, "\x7e"), (8, "\xfe")])
+def test_avx512_masked_store(machine, elem_bytes, p1, vector_length):
+    from rpython.rlib.rbigint import rbigint
+    from pydrofoil import bitvector
+    numbytes = 16 << vector_length
+    addr = 0x20000
+    machine._reg_zCR4 |= r_uint(1 << 18) # OSXSAVE
+    machine._reg_zXCR0 = r_uint(0xe7) # x87, SSE, AVX, AVX-512
+    old = "\xcc" * 64
+    new = "".join([chr(i + 1) for i in range(64)])
+    machine.load_code(addr, old)
+    machine._reg_zZMM[0] = bitvector.from_bigint(
+        512, rbigint.fromlong(int(new[::-1].encode("hex"), 16)))
+    mask = 0x5555555555555555 # every second element
+    machine._reg_zKREG[1] = r_uint(mask)
+    # vmovdqu8/16/32/64 [rbx] {k1}, xmm0/ymm0/zmm0; hlt
+    # p1 is the W bit and the mandatory prefix (F2 for bytes and words, F3 else)
+    p2 = chr(0x08 | (vector_length << 5) | 1)
+    code = "\x62\xf1" + p1 + p2 + "\x7f\x03\xf4"
+    assert run(machine, code, rbx=addr) == RUN_HALTED
+    expected = "".join([
+        new[i] if i < numbytes and (mask >> (i // elem_bytes)) & 1 else old[i]
+        for i in range(64)])
+    result = "".join([
+        chr(int(supportcodex86.phys_read(machine, r_uint(addr + i), 1)))
+        for i in range(64)])
+    assert result == expected

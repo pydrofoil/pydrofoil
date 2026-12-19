@@ -200,3 +200,61 @@ def test_effectinfo_methods():
     assert effect_info["c1"] == EffectInfo(
         register_writes=frozenset(["zx1", "zx2"])
     ).add_called_builtin('first').add_called_builtin('second')
+
+
+def _graph_vector_update(emit_list):
+    # what _optimize_GlobalWrite turns a write to one element of a register
+    # that contains a list into
+    block = Block()
+    lst = emit_list(block)
+    block.emit(
+        Operation,
+        "@helper_vector_update_inplace_o_i_o",
+        [lst, MachineIntConstant(1), SmallBitVectorConstant(0b1, SmallFixedBitVector(64))],
+        Unit(),
+    )
+    block.next = Return(UnitConstant.UNIT)
+    return Graph("g", [], block)
+
+
+def test_inplace_vector_update_writes_register():
+    typ = FVec(16, SmallFixedBitVector(64))
+
+    def read(block):
+        return block.emit(GlobalRead, "zGPR", [], typ)
+
+    def read_and_cast(block):
+        return block.emit(Cast, "$cast", [read(block)], Vec(SmallFixedBitVector(64)))
+
+    for emit_list in [read, read_and_cast]:
+        effects = local_effects(_graph_vector_update(emit_list))
+        assert effects.register_writes == {"zGPR"}
+
+
+def test_inplace_vector_update_of_new_list():
+    def init(block):
+        return block.emit(
+            VectorInit, "$zinternal_vector_init", [MachineIntConstant(16)],
+            Vec(SmallFixedBitVector(64)))
+
+    effects = local_effects(_graph_vector_update(init))
+    assert not effects.register_writes
+
+
+def test_cse_global_reads_inplace_vector_update():
+    from pydrofoil.ir import cse_global_reads
+
+    typ = FVec(16, SmallFixedBitVector(64))
+    block = Block()
+    x = block.emit(GlobalRead, "zGPR", [], typ)
+    block.emit(Operation, "g", [], Unit())
+    y = block.emit(GlobalRead, "zGPR", [], typ)
+    block.emit(Operation, "@dummy", [x, y], Unit())
+    block.next = Return(UnitConstant.UNIT)
+    graph_f = Graph("f", [], block)
+    graph_g = _graph_vector_update(
+        lambda block: block.emit(GlobalRead, "zGPR", [], typ))
+    codegen = MockCodegen({"f": graph_f, "g": graph_g})
+    codegen._effect_infos = compute_all_effects(codegen.all_graph_by_name)
+    assert not cse_global_reads(graph_f, codegen)
+    assert y in block.operations

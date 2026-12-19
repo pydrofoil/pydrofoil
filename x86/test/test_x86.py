@@ -340,3 +340,20 @@ def test_eval_cc(machine):
         machine._reg_zOF = r_uint((flags >> 4) & 1)
         for cc in range(16):
             assert supportcodex86.eval_cc(machine, cc) == model_eval_cc(machine, cc)
+
+
+@pytest.mark.parametrize("value", [1, 2, 8, 12, 0x80000000, 2**63, 2**64 - 1])
+def test_bsr_bsf(machine, value):
+    # bsr rcx, rdx; bsf rbx, rdx; hlt
+    code = "\x48\x0f\xbd\xca\x48\x0f\xbc\xda\xf4"
+    assert run(machine, code, rcx=99, rbx=99, rdx=value) == RUN_HALTED
+    assert machine._reg_zGPR[RCX] == value.bit_length() - 1
+    assert machine._reg_zGPR[RBX] == (value & -value).bit_length() - 1
+
+
+def test_bsr_bsf_zero(machine):
+    # the destination is unchanged if the source is zero
+    code = "\x48\x0f\xbd\xca\x48\x0f\xbc\xda\xf4"
+    assert run(machine, code, rcx=98, rbx=99, rdx=0) == RUN_HALTED
+    assert machine._reg_zGPR[RCX] == 98
+    assert machine._reg_zGPR[RBX] == 99

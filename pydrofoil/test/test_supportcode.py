@@ -1385,6 +1385,33 @@ def test_hypothesis_count_leading_zeros(bv):
     assert res == len(as_str) - len(as_str_no_zeros)
 
 
+def test_or_reduce():
+    def model(bv):
+        # how it's defined in sail-x86
+        x = bv.zero_extend(512)
+        for i in [1, 2, 4, 8, 16, 32, 64, 128, 256]:
+            x = x.or_(x.rshift(i))
+        return x.read_bit(0)
+
+    for size in [1, 8, 63, 64, 65, 100, 128, 129, 512]:
+        values = [0, 1, 2**size - 1] + [1 << i for i in range(size)]
+        for value in values:
+            for c in [gbv, bv]:
+                if c is bv and size > 64:
+                    continue
+                if c is gbv and size <= 64:
+                    continue
+                v = c(size, value)
+                res = supportcode.or_reduce(machine, v)
+                assert isinstance(res, r_uint)
+                assert res == (value != 0) == model(v)
+                if size <= 64:
+                    assert supportcode.or_reduce_bv(machine, r_uint(value)) == res
+            if 64 < size and value < 2**64:
+                v = bitvector.SparseBitVector(size, r_uint(value))
+                assert supportcode.or_reduce(machine, v) == (value != 0)
+
+
 def test_count_trailing_zeros():
     for c1 in gbv, bv:
         res = c1(4, 0x0).count_trailing_zeros()

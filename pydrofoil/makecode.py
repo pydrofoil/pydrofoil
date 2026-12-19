@@ -100,6 +100,7 @@ class Codegen(specialize.FixpointSpecializer):
         self.add_global("@eq_bits", "supportcode.eq_bits")
         self.add_global("@eq_bits_bv_bv", "supportcode.eq_bits_bv_bv")
         self.add_global("@neq_bits_bv_bv", "supportcode.neq_bits_bv_bv")
+        self.add_global("@or_reduce_bv", "supportcode.or_reduce_bv")
         self.add_global("@eq_int_o_i", "supportcode.eq_int_o_i")
         self.add_global("@eq_int_i_i", "supportcode.eq_int_i_i")
         self.add_global(

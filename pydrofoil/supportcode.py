@@ -292,6 +292,17 @@ def eq_bits_bv_bv(machine, bva, bvb):
 
 
 @purefunction
+def or_reduce(machine, gbv):
+    """ 1 if any bit is set, 0 otherwise. doesn't need a branch """
+    return r_uint(int(gbv.is_nonzero()))
+
+
+@purefunction
+def or_reduce_bv(machine, bv):
+    return r_uint(int(bv != r_uint(0)))
+
+
+@purefunction
 def neq_bits(machine, gvba, gvbb):
     return not gvba.eq(gvbb)
 

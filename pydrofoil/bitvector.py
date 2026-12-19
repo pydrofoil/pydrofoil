@@ -383,6 +383,9 @@ class SmallBitVector(BitVector):
         other = self._check_size(other)
         return self.val == other.val
 
+    def is_nonzero(self):
+        return self.val != r_uint(0)
+
     def toint(self):
         if self.size() == 64 and self.read_bit(63):
             raise ValueError
@@ -689,6 +692,9 @@ class SparseBitVector(BitVector):
         if isinstance(other, SparseBitVector):
             return self.val == other.val
         return self._to_generic().eq(other)
+
+    def is_nonzero(self):
+        return self.val != r_uint(0)
 
     def toint(self):
         if self.read_bit(63):
@@ -1190,6 +1196,13 @@ class GenericBitVector(BitVector):
                 if self.data[i]:
                     return False
             return other.val == self.data[0]
+
+    @jit.unroll_safe
+    def is_nonzero(self):
+        res = self.data[0]
+        for i in range(1, len(self.data)):
+            res |= self.data[i]
+        return res != r_uint(0)
 
     @jit.unroll_safe
     def toint(self):

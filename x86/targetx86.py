@@ -57,12 +57,35 @@ def name_externs(s):
     return s, names
 
 
+# functions of the model that are replaced by a builtin of pydrofoil:
+# - or_reduce extends its argument to 512 bits and then does nine shifts and
+#   ors, to be branch-free for verification tools
+REPLACED_FUNCTIONS = {
+    "zor_reduce": "or_reduce",
+}
+
+
+def replace_functions(s):
+    """ remove the definitions of REPLACED_FUNCTIONS and declare them as
+    externs instead. """
+    for name, builtin in sorted(REPLACED_FUNCTIONS.items()):
+        s, count = re.subn(r"^val %s :" % name,
+                           'val %s = "%s" :' % (name, builtin), s,
+                           flags=re.MULTILINE)
+        assert count == 1, name
+        s, count = re.subn(r"^fn %s\(.*?^}\n" % name, "", s,
+                           flags=re.MULTILINE | re.DOTALL)
+        assert count == 1, name
+    return s
+
+
 def regen_code():
     from pydrofoil.makecode import parse_and_make_code
     print "making python code"
     with open(x86ir, "rb") as f:
         s = f.read()
     s, _ = name_externs(s)
+    s = replace_functions(s)
     support_code = "from x86 import supportcodex86 as supportcode"
     res = parse_and_make_code(
         s, support_code, PROMOTED_REGISTERS, entrypoints=ENTRYPOINTS)

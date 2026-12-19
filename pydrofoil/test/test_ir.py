@@ -191,6 +191,20 @@ i2 = block0.emit(Operation, '@not', [i1], Bool(), None, None)
 block0.next = Return(i2, None)
 graph = Graph('f', [za], block0)""")
 
+def test_or_reduce():
+    za = Argument('za', SmallFixedBitVector(8))
+    block0 = Block()
+    i1 = block0.emit(Cast, '$cast', [za], GenericBitVector(), '`5 120:4-120:8', 'zz411')
+    i2 = block0.emit(Operation, 'or_reduce', [i1], SmallFixedBitVector(1), '`5 120:4-120:8', 'zz410')
+    block0.next = Return(i2, None)
+    graph = Graph("f", [za], block0)
+    check_optimize(graph, """\
+za = Argument('za', SmallFixedBitVector(8))
+block0 = Block()
+i1 = block0.emit(Operation, '@or_reduce_bv', [za], SmallFixedBitVector(1), '`5 120:4-120:8', 'zz410')
+block0.next = Return(i1, None)
+graph = Graph('f', [za], block0)""")
+
 def test_int_and_back():
     block0 = Block()
     i1 = block0.emit(Operation, 'int64_to_int', [MachineIntConstant(15)], Int(), '`5 295:30-295:32', 'zz42')

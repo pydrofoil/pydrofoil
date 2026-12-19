@@ -2839,6 +2839,16 @@ class LocalOptimizer(BaseOptimizer):
             op.varname_hint,
         )
 
+    def optimize_or_reduce(self, op):
+        arg0, typ = self._extract_smallfixedbitvector(self._args(op)[0])
+        return self.newop(
+            "@or_reduce_bv",
+            [arg0],
+            op.resolved_type,
+            op.sourcepos,
+            op.varname_hint,
+        )
+
     @symmetric
     def optimize_neq_bits(self, op, arg0, arg1):
         return self.newop(

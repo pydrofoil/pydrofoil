@@ -4999,3 +4999,52 @@ block0 = Block()
 i2 = block0.emit(Operation, '@sub_unsigned_bv64_unsigned_bv64_wrapped_res', [a, b], Int(), None, None)
 block0.next = Return(i2, None)
 graph = Graph('f', [a, b], block0)""")
+
+
+def _graph_exception_checks(with_write):
+    # what is left of the following after inlining write_ref, the check after
+    # write is gone because both cases return ()
+    # write_ref() = { translate(); write() }
+    # f() = { write_ref(); increment() }
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    block4 = Block()
+    block5 = Block()
+    block0.emit(Operation, 'translate', [], Unit(), None, None)
+    i1 = block0.emit(GlobalRead, 'have_exception', [], Bool(), None, None)
+    block0.next = ConditionalGoto(i1, block1, block2)
+    block1.next = Goto(block3)
+    if with_write:
+        block2.emit(Operation, 'write', [], Unit(), None, None)
+    block2.next = Goto(block3)
+    i2 = block3.emit(GlobalRead, 'have_exception', [], Bool(), None, None)
+    block3.next = ConditionalGoto(i2, block4, block5)
+    block4.next = Return(DefaultValue(Unit()), None)
+    block5.emit(Operation, 'increment', [], Unit(), None, None)
+    block5.next = Return(UnitConstant.UNIT, None)
+    return Graph('f', [], block0)
+
+
+def _count_exception_checks(graph):
+    return len([op for block in graph.iterblocks() for op in block.operations
+                if isinstance(op, GlobalRead) and op.name == 'have_exception'])
+
+
+def test_exception_check_after_call_is_kept():
+    graph = _graph_exception_checks(with_write=True)
+    remove_double_exception_check(graph, fakecodegen)
+    graph.check()
+    assert _count_exception_checks(graph) == 2
+    # increment is only reached if the write didn't throw
+    checkblock, = [block for block in graph.iterblocks()
+                   if any(op.name == 'write' for op in block.operations if type(op) is Operation)]
+    assert checkblock.next.booleanvalue is checkblock.operations[-1]
+
+
+def test_exception_check_without_call_is_removed():
+    graph = _graph_exception_checks(with_write=False)
+    remove_double_exception_check(graph, fakecodegen)
+    graph.check()
+    assert _count_exception_checks(graph) == 1

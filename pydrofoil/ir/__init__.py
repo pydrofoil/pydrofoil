@@ -5028,6 +5028,36 @@ def remove_double_exception_check(graph, codegen):
                 return block, i
         return None, None
 
+    def can_throw(op):
+        if isinstance(op, Comment) or not op.can_have_side_effects:
+            return False
+        if isinstance(op, GlobalWrite):
+            return op.name == "have_exception"
+        if type(op) is Operation and builtin_is_pure(op.name, codegen):
+            return False
+        return True
+
+    def is_never_exceptional(checkblock, index):
+        # returns True if there can't be an exception at the operation index of
+        # checkblock, no matter on which path it was reached.
+        entrymap = graph.make_entrymap()
+        seen = {checkblock}
+        todo = [(checkblock, index)]
+        while todo:
+            block, end = todo.pop()
+            for op in block.operations[:end]:
+                if can_throw(op):
+                    return False
+            for prevblock in entrymap[block]:
+                if prevblock.operations and is_exception_check(prevblock, -1):
+                    if prevblock.next.truetarget is block:
+                        return False
+                    continue # this path starts with a successful check
+                if prevblock not in seen:
+                    seen.add(prevblock)
+                    todo.append((prevblock, len(prevblock.operations)))
+        return True
+
     exception_checks = []
     for block in graph.iterblocks():
         if not block.operations:
@@ -5048,8 +5078,13 @@ def remove_double_exception_check(graph, codegen):
         if not is_exceptional_return(exceptional_return):
             continue
         block.next.truetarget = exceptional_return
-        nextblock.next.booleanvalue = BooleanConstant.FALSE
-        remove_if_true_false(graph, codegen)
+        _remove_unreachable_phi_prevvalues(graph)
+        # the second check is still needed if another path leads to it on which
+        # something can throw
+        index = len(nextblock.operations) - 1
+        if is_never_exceptional(nextblock, index):
+            nextblock.next.booleanvalue = BooleanConstant.FALSE
+            remove_if_true_false(graph, codegen)
         remove_empty_blocks(graph, codegen)
         join_blocks(graph, codegen)
         remove_dead(graph, codegen)
@@ -5063,6 +5098,8 @@ def remove_double_exception_check(graph, codegen):
         if len(nextblock.operations) - 1 != index:
             continue
         if not isinstance(block.next.truetarget.next, Return):
+            continue
+        if not is_never_exceptional(nextblock, index):
             continue
         nextblock.next.booleanvalue = BooleanConstant.FALSE
         remove_if_true_false(graph, codegen)

@@ -427,3 +427,18 @@ def test_avx512_masked_store(machine, elem_bytes, p1, vector_length):
         chr(int(supportcodex86.phys_read(machine, r_uint(addr + i), 1)))
         for i in range(64)])
     assert result == expected
+
+
+@pytest.mark.parametrize("code", [
+    "\xf3\xa4", "\xa4", "\xf3\x48\xa5", # rep movsb, movsb, rep movsq
+    "\xf3\xaa", "\xaa", "\xf3\x48\xab", # rep stosb, stosb, rep stosq
+])
+def test_page_fault_string_instruction(machine, code):
+    # the registers have to be unchanged if the write faults, the OS restarts
+    # the instruction
+    run(machine, code + "\xf4", rcx=8, rsi=0x20000, rdi=0x40000000)
+    assert machine._reg_zfault_vector == 14
+    assert machine._reg_zCR2 == 0x40000000
+    for name, value in [("rcx", 8), ("rsi", 0x20000), ("rdi", 0x40000000)]:
+        index = supportcodex86.REGISTER_NAMES.index(name)
+        assert machine._reg_zGPR[index] == value

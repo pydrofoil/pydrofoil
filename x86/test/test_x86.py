@@ -142,6 +142,14 @@ def test_page_fault(machine):
     assert machine._reg_zRIP == CODE
 
 
+def test_page_fault_restores_rsp(machine):
+    # pop [rax] changes rsp before the write that faults
+    machine._reg_zGPR[RSP] = r_uint(0x20000)
+    assert run(machine, "\x8f\x00", rax=0x40000000) == RUN_FAULTED
+    assert machine._reg_zfault_vector == 14
+    assert machine._reg_zGPR[RSP] == 0x20000
+
+
 def test_undefined_instruction(machine):
     assert run(machine, "\x0f\x0b") == RUN_FAULTED # ud2
     assert machine._reg_zfault_vector == 6

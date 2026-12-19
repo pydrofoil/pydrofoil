@@ -95,16 +95,16 @@ def _init_register_names(cls, _all_register_names):
     assert cls is not MachineAbstractBase
     """ NOT_RPYTHON """
 
-    def make_getter(attrname, name, convert_to_pypy):
+    def make_getter(read, name, convert_to_pypy):
         def getter(space, machine):
-            return convert_to_pypy(space, getattr(machine, attrname))
+            return convert_to_pypy(space, read(machine))
 
         getter.func_name += "_" + name
         return getter
 
-    def make_setter(attrname, name, convert_from_pypy):
+    def make_setter(write, name, convert_from_pypy):
         def setter(space, machine, w_value):
-            setattr(machine, attrname, convert_from_pypy(space, w_value))
+            write(machine, convert_from_pypy(space, w_value))
 
         setter.func_name += "_" + name
         return setter
@@ -112,7 +112,8 @@ def _init_register_names(cls, _all_register_names):
     register_info = []
     applevel_register_info = []
     for (
-        attrname,
+        read,
+        write,
         name,
         convert_to_pypy,
         convert_from_pypy,
@@ -120,9 +121,9 @@ def _init_register_names(cls, _all_register_names):
     ) in _all_register_names:
         sail_type = eval(sail_type_repr, types.__dict__)
         name = name.lower()
-        getter = make_getter(attrname, name, convert_to_pypy)
-        setter = make_setter(attrname, name, convert_from_pypy)
-        register_info.append((attrname, name, getter, setter, sail_type))
+        getter = make_getter(read, name, convert_to_pypy)
+        setter = make_setter(write, name, convert_from_pypy)
+        register_info.append((name, getter, setter, sail_type))
         applevel_register_info.append((name, sail_type))
 
     unrolling_register_info = unrolling_iterable(register_info)
@@ -131,7 +132,6 @@ def _init_register_names(cls, _all_register_names):
     @jit.elidable
     def lookup_register(space, name):
         for (
-            attrname,
             pyname,
             getter,
             setter,

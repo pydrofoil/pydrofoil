@@ -301,6 +301,83 @@ files "../../test/c/real.sail"                      ''', support_code)
     out, err = capsys.readouterr()
 
 
+def test_packed_registers():
+    s = """
+union zoptionzIbzK {
+  zNonezIbzK: %unit,
+  zSomezIbzK: %bv
+}
+
+register zgeneric : %bv
+
+register zbig : %bv128
+
+register zint : %i
+
+register zpromoted : %i
+
+register zsmall : %bv16
+
+register zopt : %union zoptionzIbzK
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0;
+  end;
+}
+
+files "x.sail"
+
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code, {"zpromoted"})
+    d = {}
+    exec(py.code.Source(res).compile(), d)
+    Machine = d["Machine"]
+    # the defaults are in the fields that are really used, the plain name doesn't
+    # exist, to make code that uses it by accident fail
+    for name, fields in [
+        ("zgeneric", ["width", "val", "data"]),
+        ("zbig", ["val", "data"]),
+        ("zint", ["val_or_sign", "data"]),
+        ("zopt", ["width", "val", "data"]),
+    ]:
+        assert not hasattr(Machine, "_reg_" + name)
+        for field in fields:
+            assert hasattr(Machine, "_reg_%s_%s" % (name, field))
+    # these aren't packed
+    assert hasattr(Machine, "_reg_zsmall")
+    assert hasattr(Machine, "_reg_zpromoted")
+
+    machine = Machine()
+    access = {info[2]: info[:2] for info in Machine._all_register_names}
+    for read, write in access.values():
+        read(machine) # the default can be read
+    some = d["Union_zoptionzIbzK_zSomezIbzK"]
+    none = d["Union_zoptionzIbzK_zNonezIbzK"]
+    assert none.check_variant(access["opt"][0](machine))
+
+    bv = lambda size, value: bitvector.from_bigint(size, rbigint.fromlong(value))
+    for name, value in [
+        ("generic", bv(16, 12)),
+        ("generic", bv(100, 2 ** 99)),
+        ("big", bv(128, 2 ** 127 + 1)),
+        ("int", bitvector.Integer.fromint(-5)),
+        ("int", bitvector.Integer.fromlong(-2 ** 100)),
+        ("promoted", bitvector.Integer.fromint(7)),
+    ]:
+        read, write = access[name]
+        write(machine, value)
+        assert read(machine).eq(value)
+    assert not hasattr(machine, "_reg_zbig")
+    assert machine._reg_zbig_val is not None
+    read, write = access["opt"]
+    write(machine, some(bv(32, 17)))
+    assert machine._reg_zopt_width == 32
+    assert some.convert(read(machine)).eq(bv(32, 17))
+
+
 def test_register_init():
     s = """
 val zz5i64zDzKz5i = "%i64->%i" : (%i64) ->  %i

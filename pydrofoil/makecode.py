@@ -1373,6 +1373,7 @@ class __extend__(parse.Register):
         typ = self.typ.resolve_type(codegen)
         read_pyname = write_pyname = "machine.%s" % self.pyname
         default = "Machine.%s = %s" % (self.pyname, typ.uninitialized_value)
+        is_packed = False
         if self.name in codegen.promoted_registers:
             read_pyname = "jit.promote(%s)" % write_pyname
         elif isinstance(typ, types.Struct):
@@ -1395,18 +1396,38 @@ class __extend__(parse.Register):
             default = "%s = -1, r_uint(0), None" % (
                 names.replace("machine.", "Machine."),
             )
+            is_packed = True
         else:
             read_pyname = typ.packed_field_read(read_pyname)
             write_pyname = typ.packed_field_write(
                 write_pyname, "%s"
             )  # bit too much string processing magic
+            # if the type is packed, this sets the fields, not self.pyname
+            default = typ.packed_field_write(
+                "Machine.%s" % self.pyname, typ.uninitialized_value
+            )
+            is_packed = typ.packed_field_size is not None
         codegen.all_registers[self.name] = self
         codegen.add_global(self.name, read_pyname, typ, self, write_pyname)
         with codegen.emit_code_type("declarations"):
             codegen.emit(default)
+            # functions to access the register from the outside, they hide how it
+            # is stored
+            read = write = "machine.%s" % self.pyname
+            if is_packed:
+                read, write = read_pyname, write_pyname
+            if "%s" not in write:
+                write += " = %s"
+            with codegen.emit_indent("def read%s(machine):" % self.pyname):
+                codegen.emit("return %s" % read)
+            with codegen.emit_indent(
+                "def write%s(machine, value):" % self.pyname
+            ):
+                codegen.emit(write % "value")
             codegen.emit(
-                "Machine._all_register_names.append((%r, %r, %s, %s, %r))"
+                "Machine._all_register_names.append((read%s, write%s, %r, %s, %s, %r))"
                 % (
+                    self.pyname,
                     self.pyname,
                     demangle(self.name),
                     typ.convert_to_pypy,

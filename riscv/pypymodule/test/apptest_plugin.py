@@ -327,6 +327,16 @@ def test_big_fixed_bitvectors():
     assert big == 0
 
 
+def test_big_registers_are_shared_with_the_model():
+    m = _pydrofoil.RISCV64()
+    value = _pydrofoil.bitvector(65536, (1 << 65535) | 12)
+    m.write_register("vr1", value)
+    assert m.lowlevel.rV(1) == value
+    value = _pydrofoil.bitvector(65536, (1 << 1000) | 5)
+    m.lowlevel.wV(2, value)
+    assert m.read_register("vr2") == value
+
+
 def test_compact_union():
     m = _pydrofoil.RISCV64()
     x = m.lowlevel.read_kind_of_flags_specialized_o_o_True(True, True, True)

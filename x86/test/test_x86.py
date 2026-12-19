@@ -282,7 +282,9 @@ def test_main(x86main, tmpdir, capsys):
 
 # keeping track of code in memory
 
-def test_fetch_marks_code(machine):
+def test_fetch_marks_code(machine, monkeypatch):
+    # only the JIT needs to know which words contain code
+    monkeypatch.setattr(supportcodex86.jit, "we_are_jitted", lambda: True)
     from pydrofoil import mem
     ram = machine.g.ram
     version = ram.version
@@ -296,7 +298,9 @@ def test_fetch_marks_code(machine):
     assert ram.version is version
 
 
-def test_write_to_code(machine):
+def test_write_to_code(machine, monkeypatch):
+    # only the JIT needs to know which words contain code
+    monkeypatch.setattr(supportcodex86.jit, "we_are_jitted", lambda: True)
     from pydrofoil import mem
     ram = machine.g.ram
     assert run(machine, "\x90" * 23 + "\xf4") == RUN_HALTED
@@ -463,3 +467,52 @@ def test_option_register_is_packed(machine):
     run(machine, "\x90", limit=1) # nop
     assert machine._reg_znext_rip_width == -1
     assert machine._reg_zRIP == CODE + 1
+
+
+def test_fetch_after_remapping(machine):
+    # the code changes the mapping of the page that it is on. that has an effect
+    # after the invlpg
+    page = 0x600000
+    entry = 0x3000 + (page >> 21) * 8
+    old = supportcodex86.phys_read(machine, r_uint(entry), 8)
+    # mov [0x3018], rax; invlpg [rdi]; inc/dec ebx; hlt
+    assert entry == 0x3018
+    prefix = "\x48\x89\x04\x25\x18\x30\x00\x00\x0f\x01\x3f"
+    machine.load_code(r_uint(page), prefix + "\xff\xc3\xf4")
+    machine.load_code(r_uint(page + 0x200000), prefix + "\xff\xcb\xf4")
+    # jmp rdi
+    assert run(machine, "\xff\xe7", rax=int(old) + 0x200000, rbx=10,
+               rdi=page) == RUN_HALTED
+    assert machine._reg_zGPR[RBX] == 9
+
+
+def test_fetch_page_is_forgotten(machine):
+    g = machine.g
+    run(machine, "\x90\x90", limit=2)
+    page = CODE >> 12
+    assert g.fetch_page == page
+    assert g.fetch_base == CODE
+    # another page with the same index
+    other = (page + supportcodex86.TLB_SIZE) << 12
+    supportcodex86.x86_tlb_insert(machine, other + 0x1000, other, False)
+    assert g.fetch_page == page
+    supportcodex86.x86_tlb_insert(machine, other, other, False)
+    assert g.fetch_page == supportcodex86.NO_PAGE
+    run(machine, "\x90\x90", limit=2)
+    assert g.fetch_page == page
+    supportcodex86.x86_tlb_flush(machine, ())
+    assert g.fetch_page == supportcodex86.NO_PAGE
+
+
+def test_self_modifying_code(machine):
+    # mov byte [rip+1], 0x42; mov bl, 0; hlt
+    code = "\xc6\x05\x01\x00\x00\x00\x42\xb3\x00\xf4"
+    assert run(machine, code) == RUN_HALTED
+    assert machine._reg_zGPR[RBX] == 0x42
+
+
+def test_instruction_too_long(machine):
+    run(machine, "\x66" * 14 + "\x90\xf4", limit=1)
+    assert machine._reg_zRIP == CODE + 15
+    run(machine, "\x66" * 15 + "\x90\xf4", limit=1)
+    assert machine._reg_zfault_vector == 13

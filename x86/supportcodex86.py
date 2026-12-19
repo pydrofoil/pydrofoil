@@ -38,6 +38,7 @@ DEFAULT_RAM_SIZE = 256 * 1024 * 1024
 MAX_RAM_SIZE = 2048 * 1024 * 1024 # devices and ROM are above that
 
 TLB_SIZE = 1024
+NO_PAGE = r_uint(-1) # not a valid virtual page number
 
 
 class Globals(BaseGlobals):
@@ -50,6 +51,10 @@ class Globals(BaseGlobals):
     devices_touched = True
     need_irq_check = True
     need_smi_check = True
+
+    # see patch_fetch_interpreter
+    fetch_page = NO_PAGE
+    fetch_base = r_uint(0)
 
     def __init__(self, ram_size=DEFAULT_RAM_SIZE):
         assert 0x110000 <= ram_size <= MAX_RAM_SIZE
@@ -310,13 +315,35 @@ def x86_tlb_insert(machine, linear, paddr, is_write):
         tag |= TLB_WRITABLE
     machine.g.tlb_tags[index] = tag
     machine.g.tlb_pages[index] = paddr >> 12
+    if intmask(machine.g.fetch_page & (TLB_SIZE - 1)) == index:
+        machine.g.fetch_page = NO_PAGE
     return ()
 
 def x86_tlb_flush(machine, _):
     tags = machine.g.tlb_tags
     for i in range(TLB_SIZE):
         tags[i] = r_uint(0)
+    machine.g.fetch_page = NO_PAGE
     return ()
+
+def patch_translate_addr(outx86):
+    """ Look into the TLB first, without allocating an option. This is the same
+    thing that the model does. """
+    func = outx86.func_ztranslate_addr
+    assert func.func_code.co_varnames[:3] == ("machine", "zlinear", "zaccess")
+
+    def translate_addr(machine, zlinear, zaccess):
+        if ((machine._reg_zCR0 >> 31) & 1 and (machine._reg_zEFER >> 10) & 1 and
+                zaccess != outx86.Enum_zPTAccess.zPT_ImplicitWrite):
+            page = zlinear >> 12
+            index = intmask(page & (TLB_SIZE - 1))
+            tag = machine.g.tlb_tags[index]
+            if zaccess != outx86.Enum_zPTAccess.zPT_Write:
+                tag |= TLB_WRITABLE
+            if tag == (page << 2) | TLB_WRITABLE | TLB_VALID:
+                return (machine.g.tlb_pages[index] << 12) | (zlinear & 0xfff)
+        return func(machine, zlinear, zaccess)
+    outx86.func_ztranslate_addr = translate_addr
 
 
 # ____________________________________________________________
@@ -586,6 +613,54 @@ def patch_fetch(outx86, name):
     setattr(outx86, name, patched)
 
 
+def patch_fetch_interpreter(outx86, name):
+    """ Most fetches read a single byte, from the same page as the one before.
+    Therefore the interpreter remembers the physical address of that page in
+    64-bit mode. The page is always also in the TLB, it's forgotten when that
+    entry is removed.
+
+    Not done by the JIT: there, RAM.fetch needs to mark the words that contain
+    code, and the fetches are constant-folded anyway. """
+    func = getattr(outx86, name)
+    assert func.func_code.co_varnames[:2] == ("machine", "zn")
+
+    def fetch(machine, zn):
+        if jit.we_are_jitted():
+            return func(machine, zn)
+        g = machine.g
+        pos = machine._reg_zdecode_pos
+        offset = pos & 0xfff
+        if (pos >> 12 == g.fetch_page and _is_access_size(zn) and
+                offset + r_uint(zn) <= 0x1000 and
+                pos - machine._reg_zinsn_start + r_uint(zn) <= 15 and
+                _can_remember_fetch_page(machine)):
+            machine._reg_zdecode_pos = pos + r_uint(zn)
+            return bitvector.from_ruint(
+                zn << 3, g.ram.read_data(g.fetch_base + offset, zn))
+        res = func(machine, zn)
+        if not machine.have_exception and _can_remember_fetch_page(machine):
+            _remember_fetch_page(machine, pos >> 12)
+        return res
+    fetch.func_name += "_" + func.func_name
+    setattr(outx86, name, fetch)
+
+def _can_remember_fetch_page(machine):
+    return (machine._reg_zcur_mode == outx86.Enum_zProcessorMode.zLongMode and
+            not machine._reg_zept_active and
+            # see a20_mask in paging.sail
+            (machine._reg_za20_enabled or not machine._reg_zsystem_mode))
+
+def _remember_fetch_page(machine, page):
+    g = machine.g
+    index = intmask(page & (TLB_SIZE - 1))
+    if g.tlb_tags[index] & ~TLB_WRITABLE != (page << 2) | TLB_VALID:
+        return
+    base = g.tlb_pages[index] << 12
+    if base >= 0x1000 and _is_plain_ram(machine, base, 0x1000):
+        g.fetch_page = page
+        g.fetch_base = base
+
+
 # where init_linux puts the 16-bit part of the kernel. The stack pointer starts at
 # LINUX_HEAP_END, the command line is after that.
 LINUX_SETUP_SEG = 0x1000
@@ -634,6 +709,9 @@ def get_main(outx86module):
     # these are all the variants that are used for fetching
     for size in ["8", "16", "32", "i"]:
         patch_fetch(outx86module, "func_zread_mem_linear_specialized_%s_o_o" % size)
+    patch_translate_addr(outx86module)
+    for size in ["1", "2", "4", "i"]:
+        patch_fetch_interpreter(outx86module, "func_zfetch_specialized_%s" % size)
     outx86module.func_zeval_cc = eval_cc
     # The JIT does not look into functions with loops by default. These have short
     # loops and are used by (almost) every instruction. decode_execute is split

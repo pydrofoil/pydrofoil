@@ -522,13 +522,17 @@ PAGE_LARGE = r_uint(0x80)
 
 helptext = """
 Usage: %s [options] -b <bios>
+       %s [options] -k <bzImage>
        %s [options] <file>
 
-Boot a BIOS image, or load a file with raw x86-64 machine code into memory and
-run it in 64-bit mode until it executes a HLT instruction. The serial port is
-connected to stdin and stdout.
+Boot a BIOS image or a Linux kernel, or load a file with raw x86-64 machine code
+into memory and run it in 64-bit mode until it executes a HLT instruction. The
+serial port is connected to stdin and stdout.
 
 -b/--bios <file>        BIOS ROM image, eg SeaBIOS
+-k/--kernel <file>      Linux kernel (bzImage)
+-i/--initrd <file>      initramfs for the kernel
+--append <string>       command line of the kernel
 --vga-rom <file>        VGA BIOS image
 --hda <file>            disk image
 --cdrom <file>          CD-ROM image
@@ -537,7 +541,8 @@ connected to stdin and stdout.
 --bios-debug            print the debug output of the BIOS to stderr
 --print-screen          print the contents of the text screen at the end
 -m/--memory <n>         size of the RAM in MB (default 256)
---ips <n>               million instructions per virtual second (default 1)
+--ips <n>               million instructions per virtual second (default 1,
+                        with --kernel 20)
 -l/--inst-limit <n>     exit after n instructions
 -t/--time-limit <n>     exit after n virtual seconds
 --jit <options>         set options of the JIT, eg --jit off
@@ -579,6 +584,20 @@ def patch_fetch(outx86, name):
         return func(machine, zn, zaddr, zaccess)
     patched.func_name += "_" + func.func_name
     setattr(outx86, name, patched)
+
+
+# where init_linux puts the 16-bit part of the kernel. The stack pointer starts at
+# LINUX_HEAP_END, the command line is after that.
+LINUX_SETUP_SEG = 0x1000
+LINUX_HEAP_END = 0xde00
+LINUX_CMDLINE = 0xe000
+LINUX_DEFAULT_CMDLINE = (
+    "earlyprintk=serial,0x3f8 console=ttyS0 tsc=reliable nokaslr norandmaps "
+    "randomize_kstack_offset=off")
+
+def _has_linux_header(kernel):
+    return (kernel[0x202] == "H" and kernel[0x203] == "d" and
+            kernel[0x204] == "r" and kernel[0x205] == "S")
 
 
 def eval_cc(machine, cc):
@@ -645,6 +664,7 @@ def get_main(outx86module):
             self.g = Globals(ram_size)
             outx86module.func_zinitializze_registers(self, ())
             self.instruction_count = 0
+            self.can_reboot = True
 
         def enable_all_features(self):
             # same as enable_all_features in sail-x86's x86-helpers.h
@@ -685,9 +705,8 @@ def get_main(outx86module):
                 self._reg_zGPR[i] = r_uint(0)
             self._reg_zGPR[RSP] = r_uint(0x80000)
 
-        def init_bios(self):
-            """ Set up real mode at the reset vector, like init_cpu_state_bios
-            in sail-x86's x86-reset.h. """
+        def init_real_mode(self):
+            """ like init_cpu_state in sail-x86's x86-reset.h """
             outx86module.func_zinitializze_registers(self, ())
             self.enable_all_features()
             x86_tlb_flush(self, ())
@@ -712,12 +731,72 @@ def get_main(outx86module):
             self._reg_zIDTR_limit = r_uint(0x3ff)
             for i in range(16):
                 self._reg_zGPR[i] = r_uint(0)
-            self._reg_zSegReg[SEG_CS] = r_uint(0xf000)
-            self._reg_zSegCache[SEG_CS].zseg_base = r_uint(0xffff0000)
             self._reg_zSegCache[SEG_CS].zseg_type = r_uint(0xb) # code, readable
-            self._reg_zRIP = r_uint(0xfff0)
             cplatform.set_a20(self.g.platform, r_uint(1))
             self._reg_za20_enabled = True
+
+        def init_bios(self):
+            """ Set up real mode at the reset vector, like init_cpu_state_bios
+            in sail-x86's x86-reset.h. """
+            self.init_real_mode()
+            self._reg_zSegReg[SEG_CS] = r_uint(0xf000)
+            self._reg_zSegCache[SEG_CS].zseg_base = r_uint(0xffff0000)
+            self._reg_zRIP = r_uint(0xfff0)
+
+        def init_linux(self, kernel, cmdline, initrd):
+            """ Load a bzImage and start it at its 16-bit entry point. There is
+            no BIOS, all its interrupts return immediately. Like load_bzimage in
+            sail-x86's x86-system-sim.cpp, see also
+            Documentation/arch/x86/boot.rst in Linux. Raises ValueError if the
+            files can't be used. """
+            if len(kernel) < 0x300 or not _has_linux_header(kernel):
+                raise ValueError
+            if ord(kernel[0x206]) | (ord(kernel[0x207]) << 8) < 0x202:
+                raise ValueError # needs at least version 2.02 of the protocol
+            setup_sects = ord(kernel[0x1f1])
+            if setup_sects == 0:
+                setup_sects = 4
+            setup_size = (setup_sects + 1) * 512
+            loadflags = ord(kernel[0x211])
+            kernel_addr = 0x10000
+            if loadflags & 1: # LOAD_HIGH
+                kernel_addr = 0x100000
+            ram_size = intmask(self.g.ram_size)
+            kernel_end = kernel_addr + len(kernel) - setup_size
+            initrd_addr = (ram_size - len(initrd)) & ~0xfff
+            if (setup_size > len(kernel) or setup_size > LINUX_HEAP_END or
+                    len(cmdline) >= 0x1000 or kernel_end > initrd_addr):
+                raise ValueError
+
+            self.init_real_mode()
+            base = r_uint(LINUX_SETUP_SEG << 4)
+            self.load_code(r_uint(kernel_addr), kernel, setup_size)
+            self.load_code(base, kernel, 0, setup_size)
+            phys_write(self, base + 0x210, 1, r_uint(0xff)) # type_of_loader
+            # loadflags: CAN_USE_HEAP
+            phys_write(self, base + 0x211, 1, r_uint(loadflags | 0x80))
+            phys_write(self, base + 0x224, 2, r_uint(LINUX_HEAP_END - 0x200))
+            phys_write(self, base + 0x1fa, 2, r_uint(0xffff)) # vid_mode: normal
+            self.load_code(base + LINUX_CMDLINE, cmdline + "\x00")
+            phys_write(self, base + 0x228, 4, base + LINUX_CMDLINE)
+            if initrd:
+                self.load_code(r_uint(initrd_addr), initrd)
+                phys_write(self, base + 0x218, 4, r_uint(initrd_addr))
+                phys_write(self, base + 0x21c, 4, r_uint(len(initrd)))
+            # all interrupts go to an IRET at 0x400
+            phys_write(self, r_uint(0x400), 1, r_uint(0xcf))
+            for i in range(256):
+                phys_write(self, r_uint(i * 4), 4, r_uint(0x400))
+
+            for i in range(6):
+                seg = LINUX_SETUP_SEG
+                if i == SEG_CS:
+                    seg += 0x20
+                self._reg_zSegReg[i] = r_uint(seg)
+                self._reg_zSegCache[i].zseg_base = r_uint(seg << 4)
+            self._reg_zGPR[RSP] = r_uint(LINUX_HEAP_END)
+            self._reg_zRIP = r_uint(0)
+            self.can_reboot = False
 
         def load_bios(self, rom):
             with rffi.scoped_nonmovingbuffer(rom) as buf:
@@ -727,9 +806,11 @@ def get_main(outx86module):
             with rffi.scoped_nonmovingbuffer(rom) as buf:
                 cplatform.load_vga_rom(self.g.platform, buf, r_uint(len(rom)))
 
-        def load_code(self, addr, code):
-            for i in range(len(code)):
-                _phys_write_byte(self, addr + r_uint(i), r_uint(ord(code[i])))
+        def load_code(self, addr, code, start=0, end=sys.maxint):
+            """ write code[start:end] into memory """
+            for i in range(start, min(end, len(code))):
+                _phys_write_byte(self, addr + r_uint(i - start),
+                                 r_uint(ord(code[i])))
 
         def step(self):
             outx86module.func_zstep(self, ())
@@ -826,6 +907,8 @@ def get_main(outx86module):
                 if cplatform.should_exit(platform):
                     return RUN_EXITED
                 if cplatform.take_reboot(platform):
+                    if not self.can_reboot:
+                        return RUN_EXITED
                     os.write(2, "reboot after %d instructions\n" % g.instructions)
                     self.init_bios()
             if cplatform.get_tsc(platform) >= deadline:
@@ -888,7 +971,7 @@ def get_main(outx86module):
 
     def _main(argv):
         if parse_flag(argv, "--help"):
-            print helptext % (argv[0], argv[0])
+            print helptext % (argv[0], argv[0], argv[0])
             return 0
         jit.set_param(None, "trace_limit", 50000)
         jitopts = parse_args(argv, "--jit", "--jit")
@@ -902,8 +985,11 @@ def get_main(outx86module):
         time_limit = _parse_int_arg(argv, "-t", "--time-limit", 0)
         address = _parse_int_arg(argv, "--load-address", "--load-address", 0x10000)
         ram_mb = _parse_int_arg(argv, "-m", "--memory", 256)
-        ips = _parse_int_arg(argv, "--ips", "--ips", 1)
+        ips = _parse_int_arg(argv, "--ips", "--ips", -1)
         bios = parse_args(argv, "-b", "--bios")
+        kernel = parse_args(argv, "-k", "--kernel")
+        initrd = parse_args(argv, "-i", "--initrd")
+        cmdline = parse_args(argv, "--append", "--append")
         vga_rom = parse_args(argv, "--vga-rom", "--vga-rom")
         hda = parse_args(argv, "--hda", "--hda")
         cdrom = parse_args(argv, "--cdrom", "--cdrom")
@@ -911,13 +997,16 @@ def get_main(outx86module):
         boot_order = parse_args(argv, "--boot", "--boot")
         bios_debug = parse_flag(argv, "--bios-debug")
         print_screen = parse_flag(argv, "--print-screen")
-        if len(argv) != (1 if bios else 2):
-            print helptext % (argv[0], argv[0])
+        if len(argv) != (1 if bios or kernel else 2) or (bios and kernel):
+            print helptext % (argv[0], argv[0], argv[0])
             return 1
         if ram_mb < 2 or ram_mb > MAX_RAM_SIZE >> 20:
             print "ERROR: the memory size must be between 2 and %d MB" % (
                 MAX_RAM_SIZE >> 20)
             return 1
+        if ips == -1:
+            # with a slower CPU, Linux only ever handles timer interrupts
+            ips = 20 if kernel else 1
         if ips <= 0:
             print "ERROR: --ips must be positive"
             return 1
@@ -944,6 +1033,18 @@ def get_main(outx86module):
                     cplatform.set_boot_order(platform, buf)
             cplatform.connect_stdin(platform)
             machine.init_bios()
+        elif kernel:
+            initrd_content = ""
+            if initrd:
+                initrd_content = read_file(initrd)
+            if not cmdline:
+                cmdline = LINUX_DEFAULT_CMDLINE
+            try:
+                machine.init_linux(read_file(kernel), cmdline, initrd_content)
+            except ValueError:
+                print "ERROR: can't load the kernel"
+                return 1
+            cplatform.connect_stdin(platform)
         else:
             machine.init_long_mode()
             machine.load_code(r_uint(address), read_file(argv[1]))

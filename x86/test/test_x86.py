@@ -342,6 +342,38 @@ def test_eval_cc(machine):
             assert supportcodex86.eval_cc(machine, cc) == model_eval_cc(machine, cc)
 
 
+def test_init_linux(x86main):
+    machine = x86main._machinecls(RAM_SIZE)
+    kernel = ["\x00"] * 0x600
+    kernel[0x1f1] = "\x01" # setup_sects
+    # cs:0 is at 0x200: jmp to 0x270; the header; code
+    kernel[0x200:0x206] = "\xeb\x6eHdrS"
+    kernel[0x206:0x208] = "\x0f\x02"
+    kernel[0x211] = "\x01" # LOAD_HIGH
+    code = (
+        "\xcd\x10" # int 0x10, returns immediately
+        "\x66\xa1\x18\x02" # mov eax, [0x218] (initrd address)
+        "\x66\x8b\x1e\x1c\x02" # mov ebx, [0x21c] (initrd size)
+        "\x66\x8b\x0e\x28\x02" # mov ecx, [0x228] (command line)
+        "\xfa\xf4" # cli; hlt
+    )
+    kernel[0x270:0x270 + len(code)] = code
+    kernel[0x400:0x404] = "ABCD"
+    machine.init_linux("".join(kernel), "a=b", "initrd")
+    assert machine.run(1000) == RUN_HALTED
+    gpr = machine._reg_zGPR
+    assert gpr[RAX] & 0xfff == 0
+    assert RAM_SIZE - 0x2000 < gpr[RAX] < RAM_SIZE
+    assert gpr[RBX] == 6
+    assert supportcodex86.phys_read(machine, gpr[RAX], 4) == struct.unpack("<I", "init")[0]
+    assert supportcodex86.phys_read(machine, gpr[RCX], 4) == struct.unpack("<I", "a=b\x00")[0]
+    assert supportcodex86.phys_read(machine, r_uint(0x100000), 4) == struct.unpack("<I", "ABCD")[0]
+    with pytest.raises(ValueError):
+        machine.init_linux("\x00" * 0x600, "", "")
+    with pytest.raises(ValueError):
+        machine.init_linux("".join(kernel), "", "a" * RAM_SIZE)
+
+
 @pytest.mark.parametrize("value", [1, 2, 8, 12, 0x80000000, 2**63, 2**64 - 1])
 def test_bsr_bsf(machine, value):
     # bsr rcx, rdx; bsf rbx, rdx; hlt

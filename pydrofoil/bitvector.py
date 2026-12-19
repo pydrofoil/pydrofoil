@@ -121,6 +121,10 @@ class BitVector(W_Root):
 
     def check_size_and_return(self, expected_width):
         if self.size() != expected_width:
+            if self is UNITIALIZED_BV:
+                # the result of a function that raised a Sail exception. the
+                # caller still has to check for that, but the width must be right
+                return from_ruint(expected_width, r_uint(0))
             raise ValueError
         return self
 

@@ -2643,3 +2643,13 @@ def test_update_fbits(value, index, element):
     for i in range(64):
         expected = element if i == index else (value >> i) & 1
         assert (int(res) >> i) & 1 == expected
+
+
+def test_check_size_and_return():
+    bv = bitvector.from_ruint(128, r_uint(5))
+    assert bv.check_size_and_return(128) is bv
+    with pytest.raises(ValueError):
+        bv.check_size_and_return(256)
+    # the result of a function that raised a Sail exception
+    res = bitvector.UNITIALIZED_BV.check_size_and_return(128)
+    assert res.size() == 128

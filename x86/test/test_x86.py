@@ -357,3 +357,10 @@ def test_bsr_bsf_zero(machine):
     assert run(machine, code, rcx=98, rbx=99, rdx=0) == RUN_HALTED
     assert machine._reg_zGPR[RCX] == 98
     assert machine._reg_zGPR[RBX] == 99
+
+
+@pytest.mark.parametrize("prefix", ["\x66", "\xf3"]) # movdqa, movdqu
+def test_page_fault_128_bit_read(machine, prefix):
+    # movdqa/movdqu xmm0, [rbx]
+    run(machine, prefix + "\x0f\x6f\x03", limit=1, rbx=0x40000000)
+    assert machine._reg_zCR2 == 0x40000000

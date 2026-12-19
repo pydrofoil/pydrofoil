@@ -3200,10 +3200,37 @@ class LocalOptimizer(BaseOptimizer):
 
     def optimize_vector_subrange_o_i_i_unwrapped_res(self, op):
         arg0, arg1, arg2 = self._args(op)
+        if isinstance(arg0, Operation) and arg0.name == "@shiftr_o_i":
+            # don't compute the whole shift to get a few bits of the result
+            vec, shift = self._args(arg0)
+            return self.newop(
+                "@shiftr_subrange_o_i_i_i_unwrapped_res",
+                [vec, shift, arg1, arg2],
+                op.resolved_type,
+                op.sourcepos,
+                op.varname_hint,
+            )
         arg0, typ0 = self._extract_smallfixedbitvector(arg0)
         return self.newop(
             "@vector_subrange_fixed_bv_i_i",
             [arg0, arg1, arg2],
+            op.resolved_type,
+            op.sourcepos,
+            op.varname_hint,
+        )
+
+    def optimize_shiftr_subrange_o_i_i_i_unwrapped_res(self, op):
+        arg0, shift, arg1, arg2 = self._args(op)
+        arg0, typ0 = self._extract_smallfixedbitvector(arg0)
+        shifted = self.newop(
+            "@shiftr_bv_i",
+            [arg0, MachineIntConstant(typ0.width), shift],
+            typ0,
+            op.sourcepos,
+        )
+        return self.newop(
+            "@vector_subrange_fixed_bv_i_i",
+            [shifted, arg1, arg2],
             op.resolved_type,
             op.sourcepos,
             op.varname_hint,

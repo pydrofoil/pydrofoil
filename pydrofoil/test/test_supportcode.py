@@ -1385,6 +1385,24 @@ def test_hypothesis_count_leading_zeros(bv):
     assert res == len(as_str) - len(as_str_no_zeros)
 
 
+@given(strategies.data())
+def test_hypothesis_shiftr_subrange(data):
+    size = data.draw(strategies.sampled_from([8, 64, 65, 100, 128, 256, 512]))
+    value = data.draw(strategies.integers(0, 2**size - 1))
+    m = data.draw(strategies.integers(0, size - 1))
+    n = data.draw(strategies.integers(m, min(m + 63, size - 1)))
+    shift = data.draw(strategies.integers(0, size + 70))
+    bvs = [bitvector.from_bigint(size, rbigint.fromlong(value))]
+    if size > 64:
+        bvs.append(bitvector.SparseBitVector(size, r_uint(value & (2**64 - 1))))
+    for v in bvs:
+        expected = (v.tolong() >> shift >> m) & (2 ** (n - m + 1) - 1)
+        res = supportcode.shiftr_subrange_o_i_i_i_unwrapped_res(
+            machine, v, shift, n, m)
+        assert res == expected
+        assert v.rshift(shift).subrange_unwrapped_res(n, m) == expected
+
+
 def test_or_reduce():
     def model(bv):
         # how it's defined in sail-x86

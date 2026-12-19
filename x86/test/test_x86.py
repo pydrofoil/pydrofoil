@@ -516,3 +516,70 @@ def test_instruction_too_long(machine):
     assert machine._reg_zRIP == CODE + 15
     run(machine, "\x66" * 15 + "\x90\xf4", limit=1)
     assert machine._reg_zfault_vector == 13
+
+
+# vector functions that replace those of the model
+
+def random_vector(rnd, size, bytes=None):
+    from rpython.rlib.rbigint import rbigint
+    from pydrofoil import bitvector
+    value = 0
+    for i in range(size // 8):
+        byte = rnd.choice(bytes) if bytes else rnd.randrange(256)
+        value = value << 8 | byte
+    return bitvector.from_bigint(size, rbigint.fromlong(value))
+
+
+@pytest.mark.parametrize("size", [128, 256, 512])
+@pytest.mark.parametrize("element_size", [8, 16, 32, 64])
+def test_apply_writemask(machine, size, element_size):
+    import random
+    from pydrofoil import bitvector
+    rnd = random.Random(size + element_size)
+    outx86 = supportcodex86.outx86
+    names = [name for name in dir(outx86)
+             if name.startswith("func_zapply_writemask")]
+    assert names
+    num = size // element_size
+    masks = [0, 1, 2 ** num - 1, 2 ** (num - 1)]
+    masks += [rnd.randrange(2 ** num) for i in range(10)]
+    for name in names:
+        func = getattr(outx86, name)
+        for mask in masks:
+            for zeroing in [0, 1]:
+                wm = outx86.Struct_zWritemask(
+                    bitvector.from_ruint(num, r_uint(mask)).pack(), r_uint(zeroing))
+                result = random_vector(rnd, size)
+                old = random_vector(rnd, size)
+                res = func(machine, wm, result, old)
+                expected = func.model_function(machine, wm, result, old)
+                assert res.size() == size
+                assert res.tolong() == expected.tolong()
+
+
+def test_pcmpxstrx(machine):
+    import random
+    rnd = random.Random(42)
+    func = supportcodex86.outx86.func_zpcmpxstrx_core
+    fields = [name for name in dir(func(
+        machine, random_vector(rnd, 128), 1, random_vector(rnd, 128), 1, r_uint(0)))
+        if name.startswith("ztuple")]
+    assert len(fields) == 5
+    different = set()
+    for imm8 in range(64):
+        for i in range(25):
+            # few different bytes, to get matches
+            bytes = rnd.choice([[0, 1], [1, 2, 3], [0x7f, 0x80, 0xff, 0], None])
+            a = random_vector(rnd, 128, bytes)
+            b = random_vector(rnd, 128, bytes)
+            if i % 5 == 0:
+                b = a
+            maxlen = 8 if imm8 & 1 else 16
+            la = rnd.choice([0, 1, 2, 3, maxlen, rnd.randrange(maxlen + 1)])
+            lb = rnd.choice([maxlen, rnd.randrange(maxlen + 1)])
+            res = func(machine, a, la, b, lb, r_uint(imm8))
+            expected = func.model_function(machine, a, la, b, lb, r_uint(imm8))
+            for field in fields:
+                assert getattr(res, field) == getattr(expected, field)
+            different.add(res.ztuplez3z5bv16_z5bv1_z5bv1_z5bv1_z5bv10)
+    assert len(different) > 100

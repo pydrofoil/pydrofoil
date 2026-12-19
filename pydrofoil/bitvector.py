@@ -200,6 +200,10 @@ class BitVector(W_Root):
         cut_off = self.size() - i
         return self.subrange(self.size() - 1, cut_off)
 
+    def rshift_subrange_unwrapped_res(self, shift, n, m):
+        # default implementation
+        return self.rshift(shift).subrange_unwrapped_res(n, m)
+
     def count_leading_zeros(self):
         count = 0
         for i in range(self.size() - 1, -1, -1):
@@ -1196,6 +1200,25 @@ class GenericBitVector(BitVector):
                 if self.data[i]:
                     return False
             return other.val == self.data[0]
+
+    def rshift_subrange_unwrapped_res(self, shift, n, m):
+        if shift < 0:
+            raise ValueError("negative shift count")
+        width = n - m + 1
+        assert 0 < width <= 64
+        size = self.size()
+        assert 0 <= m <= n < size
+        if shift >= size - m:
+            return r_uint(0)
+        # the bits beyond size are 0 in data
+        wordshift, bitshift = _data_indexes(m + shift)
+        data = self.data
+        res = data[wordshift]
+        if bitshift:
+            res >>= bitshift
+            if wordshift + 1 < len(data):
+                res |= data[wordshift + 1] << (64 - bitshift)
+        return ruint_mask(width, res)
 
     @jit.unroll_safe
     def is_nonzero(self):

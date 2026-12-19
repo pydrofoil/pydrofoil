@@ -90,6 +90,10 @@ class Codegen(specialize.FixpointSpecializer):
             "supportcode.vector_subrange_o_i_i_unwrapped_res",
         )
         self.add_global(
+            "@shiftr_subrange_o_i_i_i_unwrapped_res",
+            "supportcode.shiftr_subrange_o_i_i_i_unwrapped_res",
+        )
+        self.add_global(
             "@vector_slice_o_i_i_unwrapped_res",
             "supportcode.vector_slice_o_i_i_unwrapped_res",
         )

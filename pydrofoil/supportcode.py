@@ -538,6 +538,14 @@ def vector_subrange_o_i_i_unwrapped_res(machine, bv, n, m):
     return bv.subrange_unwrapped_res(n, m)
 
 
+@objectmodel.always_inline
+@purefunction
+@objectmodel.specialize.argtype(1)
+def shiftr_subrange_o_i_i_i_unwrapped_res(machine, bv, shift, n, m):
+    """ (bv >> shift)[n .. m], without computing the whole shift. """
+    return bv.rshift_subrange_unwrapped_res(shift, n, m)
+
+
 @unwrap("o i i")
 @purefunction
 @objectmodel.specialize.argtype(1)

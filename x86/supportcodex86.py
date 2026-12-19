@@ -12,7 +12,7 @@ from pydrofoil.mem import (FlatMemory, Version, MEM_STATUS_IMMUTABLE,
         MEM_STATUS_MUTABLE, MEM_STATUS_NORMAL)
 from pydrofoil.supportcode import *
 from pydrofoil.supportcode import Globals as BaseGlobals
-from x86 import cplatform
+from x86 import cplatform, vector
 
 # Support code for the x86-64 model https://github.com/shina-lab/sail-x86
 #
@@ -713,6 +713,7 @@ def get_main(outx86module):
     for size in ["1", "2", "4", "i"]:
         patch_fetch_interpreter(outx86module, "func_zfetch_specialized_%s" % size)
     outx86module.func_zeval_cc = eval_cc
+    vector.patch(outx86module)
     # The JIT does not look into functions with loops by default. These have short
     # loops and are used by (almost) every instruction. decode_execute is split
     # into several functions, one of them contains the loop of ENTER.

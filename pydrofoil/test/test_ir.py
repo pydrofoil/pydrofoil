@@ -205,6 +205,39 @@ i1 = block0.emit(Operation, '@or_reduce_bv', [za], SmallFixedBitVector(1), '`5 1
 block0.next = Return(i1, None)
 graph = Graph('f', [za], block0)""")
 
+def test_subrange_of_shiftr():
+    za = Argument('za', GenericBitVector())
+    zi = Argument('zi', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@shiftr_o_i', [za, zi], GenericBitVector(), '`5', 'zz40')
+    i2 = block0.emit(Operation, '@vector_subrange_o_i_i_unwrapped_res', [i1, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+    block0.next = Return(i2, None)
+    graph = Graph("f", [za, zi], block0)
+    check_optimize(graph, """\
+za = Argument('za', GenericBitVector())
+zi = Argument('zi', MachineInt())
+block0 = Block()
+i2 = block0.emit(Operation, '@shiftr_subrange_o_i_i_i_unwrapped_res', [za, zi, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+block0.next = Return(i2, None)
+graph = Graph('f', [za, zi], block0)""")
+
+def test_subrange_of_shiftr_small():
+    za = Argument('za', SmallFixedBitVector(32))
+    zi = Argument('zi', MachineInt())
+    block0 = Block()
+    i0 = block0.emit(Cast, '$cast', [za], GenericBitVector(), '`5', 'zz40')
+    i1 = block0.emit(Operation, '@shiftr_subrange_o_i_i_i_unwrapped_res', [i0, zi, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+    block0.next = Return(i1, None)
+    graph = Graph("f", [za, zi], block0)
+    check_optimize(graph, """\
+za = Argument('za', SmallFixedBitVector(32))
+zi = Argument('zi', MachineInt())
+block0 = Block()
+i2 = block0.emit(Operation, '@shiftr_bv_i', [za, MachineIntConstant(32), zi], SmallFixedBitVector(32), '`5', None)
+i3 = block0.emit(Operation, '@vector_subrange_fixed_bv_i_i', [i2, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+block0.next = Return(i3, None)
+graph = Graph('f', [za, zi], block0)""")
+
 def test_int_and_back():
     block0 = Block()
     i1 = block0.emit(Operation, 'int64_to_int', [MachineIntConstant(15)], Int(), '`5 295:30-295:32', 'zz42')

@@ -2653,3 +2653,19 @@ def test_check_size_and_return():
     # the result of a function that raised a Sail exception
     res = bitvector.UNITIALIZED_BV.check_size_and_return(128)
     assert res.size() == 128
+
+
+ruint64s = strategies.integers(0, 2 ** 64 - 1)
+
+
+@given(ruint64s, ruint64s)
+@example(0, 2 ** 63)
+@example(0, 2 ** 64 - 1)
+@example(2 ** 64 - 1, 0)
+@example(2 ** 64 - 1, 2 ** 64 - 2)
+@example(2 ** 63, 2 ** 63)
+def test_sub_unsigned_bv64_unsigned_bv64(a, b):
+    res = supportcode.sub_unsigned_bv64_unsigned_bv64_wrapped_res(
+        None, r_uint(a), r_uint(b))
+    assert res.tolong() == a - b
+    assert res.eq(bitvector.Integer.fromlong(a - b))

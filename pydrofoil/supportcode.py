@@ -809,6 +809,13 @@ def add_o_i_wrapped_res(machine, a, b):
 
 
 @purefunction
+def sub_unsigned_bv64_unsigned_bv64_wrapped_res(machine, a, b):
+    if a >= b:
+        return Integer.from_ruint(a - b)
+    return Integer.from_ruint(b - a).neg()
+
+
+@purefunction
 def add_unsigned_bv64_unsigned_bv64_wrapped_res(machine, a, b):
     res = a + b
     if res < a:
@@ -1072,6 +1079,12 @@ def pow2(machine, x):
     assert x >= 0
     if x < 63:
         return Integer.fromint(1 << x)
+    return _pow2_big(x)
+
+
+@jit.elidable
+def _pow2_big(x):
+    # can be elidable because BigInteger is immutable
     return Integer.from_bigint(ONERBIGINT.lshift(x))
 
 

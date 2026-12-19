@@ -4980,3 +4980,22 @@ i5 = block0.emit(Operation, '@helper_vector_update_inplace_o_i_o', [i3, index, i
 block0.next = Return(UnitConstant.UNIT, None)
 graph = Graph('f', [index, value], block0)
 ''')
+
+
+def test_sub_int_unsigned_bv64():
+    # this is (part of) the check in the fetch function of x86
+    a = Argument('a', SmallFixedBitVector(64))
+    b = Argument('b', SmallFixedBitVector(64))
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [a, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [b, MachineIntConstant(64)], Int(), None, None)
+    i3 = block0.emit(Operation, 'sub_int', [i1, i2], Int(), None, None)
+    block0.next = Return(i3, None)
+    graph = Graph('f', [a, b], block0)
+    check_optimize(graph, """\
+a = Argument('a', SmallFixedBitVector(64))
+b = Argument('b', SmallFixedBitVector(64))
+block0 = Block()
+i2 = block0.emit(Operation, '@sub_unsigned_bv64_unsigned_bv64_wrapped_res', [a, b], Int(), None, None)
+block0.next = Return(i2, None)
+graph = Graph('f', [a, b], block0)""")

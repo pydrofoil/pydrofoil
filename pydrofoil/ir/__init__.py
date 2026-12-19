@@ -3930,6 +3930,20 @@ class LocalOptimizer(BaseOptimizer):
                 op.sourcepos,
                 op.varname_hint,
             )
+        try:
+            bvarg0 = self._extract_unsigned_bv64(arg0)
+            bvarg1 = self._extract_unsigned_bv64(arg1)
+        except NoMatchException:
+            pass
+        else:
+            # avoids allocating a BigInteger if the highest bits are set
+            return self.newop(
+                "@sub_unsigned_bv64_unsigned_bv64_wrapped_res",
+                [bvarg0, bvarg1],
+                op.resolved_type,
+                op.sourcepos,
+                op.varname_hint,
+            )
         arg0 = self._extract_machineint(arg0)
         return self.newop(
             "@sub_i_o_wrapped_res",

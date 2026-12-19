@@ -1076,16 +1076,7 @@ def undefined_range(machine, low, high):
 @unwrap("i")
 @purefunction
 def pow2(machine, x):
-    assert x >= 0
-    if x < 63:
-        return Integer.fromint(1 << x)
-    return _pow2_big(x)
-
-
-@jit.elidable
-def _pow2_big(x):
-    # can be elidable because BigInteger is immutable
-    return Integer.from_bigint(ONERBIGINT.lshift(x))
+    return Integer.pow2(x)
 
 
 @purefunction

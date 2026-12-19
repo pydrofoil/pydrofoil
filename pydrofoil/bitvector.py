@@ -1289,6 +1289,17 @@ class Integer(object):
             return Integer.from_bigint(rbigint.fromlong(val))
 
     @staticmethod
+    @jit.elidable # fine, because Integers are immutable
+    def pow2(x):
+        assert x >= 0
+        if x < 63:
+            return SmallInteger(1 << x)
+        wordindex, bitindex = _data_indexes(x)
+        data = [r_uint(0)] * (wordindex + 1)
+        data[wordindex] = r_uint(1) << bitindex
+        return BigInteger(data, 1)
+
+    @staticmethod
     def from_bigint(rval):
         jit.jit_debug("Integer.from_bigint")
         data, sign = array_and_sign_from_rbigint(rval)
@@ -1732,19 +1743,30 @@ class BigInteger(Integer):
             return SmallBitVector(
                 length, self.slice_unwrapped_res(length, start)
             )
-        if start == 0:
-            size = GenericBitVector._data_size(length)
-            if self.sign > 0:
-                res = self.data[:size]
-                if len(res) < size:
-                    res = res + [r_uint(0)] * (size - len(res))
-                return GenericBitVector(length, res, normalize=True)
-            jit.jit_debug("BitInteger.slice")
-            n = self.tobigint()
+        if start != 0:
+            return self.rshift(start).slice(length, 0)
+        size = GenericBitVector._data_size(length)
+        if self.sign < 0:
+            res = self._twos_complement(size)
         else:
-            jit.jit_debug("BitInteger.slice")
-            n = self.rshift(start).tobigint()
-        return from_bigint(length, n)
+            res = self.data[:size]
+            if len(res) < size:
+                res = res + [r_uint(0)] * (size - len(res))
+        return GenericBitVector(length, res, normalize=True)
+
+    @jit.unroll_safe
+    def _twos_complement(self, size):
+        """ return the lowest size words of -abs(self) in two's complement """
+        data = self.data
+        res = [r_uint(0)] * size
+        carry = r_uint(1)
+        for i in range(size):
+            digit = data[i] if i < len(data) else r_uint(0)
+            value = ~digit + carry
+            # no branch, to not get a guard on the data in the JIT
+            carry = r_uint(value < carry)
+            res[i] = value
+        return res
 
     def set_slice_int(self, len, start, bv):
         jit.jit_debug("BigInteger.set_slice_int")

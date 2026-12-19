@@ -2669,3 +2669,22 @@ def test_sub_unsigned_bv64_unsigned_bv64(a, b):
         None, r_uint(a), r_uint(b))
     assert res.tolong() == a - b
     assert res.eq(bitvector.Integer.fromlong(a - b))
+
+
+@given(
+    strategies.integers(-2 ** 200, 2 ** 200),
+    strategies.integers(65, 300),
+    strategies.integers(0, 150),
+)
+@example(-2 ** 64, 128, 0)
+@example(-2 ** 128, 128, 0)
+@example(-2 ** 128, 256, 0)
+@example(-2 ** 63 - 1, 65, 0)
+@example(-(2 ** 64 - 1), 128, 0)
+@example(-2 ** 100, 128, 90)
+def test_big_integer_slice(value, length, start):
+    from rpython.rlib.rbigint import rbigint
+    i = bitvector.Integer.from_bigint(rbigint.fromlong(value))
+    res = i.slice(length, start)
+    assert res.size() == length
+    assert res.tolong() == (value >> start) % 2 ** length

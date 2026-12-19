@@ -1372,6 +1372,7 @@ class __extend__(parse.Register):
         self.pyname = "_reg_%s" % (self.name,)
         typ = self.typ.resolve_type(codegen)
         read_pyname = write_pyname = "machine.%s" % self.pyname
+        default = "Machine.%s = %s" % (self.pyname, typ.uninitialized_value)
         if self.name in codegen.promoted_registers:
             read_pyname = "jit.promote(%s)" % write_pyname
         elif isinstance(typ, types.Struct):
@@ -1390,6 +1391,10 @@ class __extend__(parse.Register):
                 names,
             )
             write_pyname = "(%s) = %%s.pack_option()" % (names,)
+            # no default for self.pyname, code that still uses it should fail
+            default = "%s = -1, r_uint(0), None" % (
+                names.replace("machine.", "Machine."),
+            )
         else:
             read_pyname = typ.packed_field_read(read_pyname)
             write_pyname = typ.packed_field_write(
@@ -1398,9 +1403,7 @@ class __extend__(parse.Register):
         codegen.all_registers[self.name] = self
         codegen.add_global(self.name, read_pyname, typ, self, write_pyname)
         with codegen.emit_code_type("declarations"):
-            codegen.emit(
-                "Machine.%s = %s" % (self.pyname, typ.uninitialized_value)
-            )
+            codegen.emit(default)
             codegen.emit(
                 "Machine._all_register_names.append((%r, %r, %s, %s, %r))"
                 % (

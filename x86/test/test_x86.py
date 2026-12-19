@@ -442,3 +442,24 @@ def test_page_fault_string_instruction(machine, code):
     for name, value in [("rcx", 8), ("rsi", 0x20000), ("rdi", 0x40000000)]:
         index = supportcodex86.REGISTER_NAMES.index(name)
         assert machine._reg_zGPR[index] == value
+
+
+def test_option_register_is_packed(machine):
+    # registers of type option(%bv) are stored in three fields
+    from rpython.rlib.rbigint import rbigint
+    from pydrofoil import bitvector
+    option = supportcodex86.outx86.Union_zoptionzIbzK
+    some = supportcodex86.outx86.Union_zoptionzIbzK_zSomezIbzK
+    none = supportcodex86.outx86.Union_zoptionzIbzK_zNonezIbzK
+    for size, value in [(64, 5), (64, 2**64 - 1), (80, 3), (80, 2**79)]:
+        res = option.unpack_option(
+            *some(bitvector.from_bigint(size, rbigint.fromlong(value))).pack_option())
+        assert some.convert(res).size() == size
+        assert some.convert(res).tolong() == value
+    assert none.check_variant(option.unpack_option(*none.singleton.pack_option()))
+    run(machine, "\xeb\x10", limit=1) # jmp +0x10
+    assert machine._reg_znext_rip_width == 64
+    assert machine._reg_znext_rip_val == machine._reg_zRIP == CODE + 0x12
+    run(machine, "\x90", limit=1) # nop
+    assert machine._reg_znext_rip_width == -1
+    assert machine._reg_zRIP == CODE + 1

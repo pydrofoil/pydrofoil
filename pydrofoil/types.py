@@ -41,6 +41,8 @@ class Type(W_Root):
 
 @unique
 class Union(Type):
+    compact_union = False
+
     def __init__(self, name, names, typs):
         self.name = name
         self.demangled_name = demangle(name)
@@ -54,6 +56,16 @@ class Union(Type):
         self.variants = {}
         for name, typ in zip(names, typs):
             self.variants[name] = typ
+
+    def is_bitvector_option(self):
+        """ Check for option(%bv). Registers with that type are stored like a
+        packed bitvector, with a width of -1 for None(). """
+        return (
+            not self.compact_union
+            and len(self.typs) == 2
+            and Unit() in self.typs
+            and GenericBitVector() in self.typs
+        )
 
     def __repr__(self):
         return "%s(%r, %s, %s)" % (type(self).__name__, self.name, self.names, self.typs)

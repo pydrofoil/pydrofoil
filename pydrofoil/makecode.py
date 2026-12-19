@@ -963,6 +963,9 @@ class __extend__(parse.Union):
                     % (self.pyname, pyname, demangle(name), pyname)
                 )
 
+            if uniontyp.is_bitvector_option():
+                self.make_packed_option(codegen, uniontyp)
+
         if self.name == "zexception":
             codegen.add_global(
                 "current_exception",
@@ -971,6 +974,32 @@ class __extend__(parse.Union):
                 self,
                 "machine.current_exception",
             )
+
+    def make_packed_option(self, codegen, uniontyp):
+        index = uniontyp.typs.index(types.Unit())
+        none_pyname = self.pynames[index]
+        some_pyname = self.pynames[1 - index]
+        for pyname, value in [
+            (none_pyname, "(-1, r_uint(0), None)"),
+            (some_pyname, "self.a.pack()"),
+        ]:
+            with codegen.emit_indent("def pack_option(self):"):
+                codegen.emit("return %s" % value)
+            codegen.emit("%s.pack_option = pack_option" % (pyname,))
+        # never called, the base class is only used for the uninitialized value
+        with codegen.emit_indent("def pack_option(self):"):
+            codegen.emit("return (-1, r_uint(0), None)")
+        codegen.emit("%s.pack_option = pack_option" % (self.pyname,))
+        codegen.emit("@objectmodel.always_inline")
+        with codegen.emit_indent("def unpack_option(width, val, data):"):
+            codegen.emit("if width < 0: return %s.singleton" % (none_pyname,))
+            codegen.emit(
+                "return %s(bitvector.BitVector.unpack(width, val, data))"
+                % (some_pyname,)
+            )
+        codegen.emit(
+            "%s.unpack_option = staticmethod(unpack_option)" % (self.pyname,)
+        )
 
     def make_init(self, codegen, rtyp, typ, pyname):
         if type(rtyp) is types.Enum:
@@ -1346,6 +1375,16 @@ class __extend__(parse.Register):
             write_pyname = "%s.update_with(machine, %%s)" % (
                 register_ref_name,
             )
+        elif isinstance(typ, types.Union) and typ.is_bitvector_option():
+            # don't allocate an object for the option and one for the bitvector
+            names = "machine.%s_width, machine.%s_val, machine.%s_data" % (
+                (self.pyname,) * 3
+            )
+            read_pyname = "%s.unpack_option(%s)" % (
+                codegen.namedtypes[typ.name].pyname,
+                names,
+            )
+            write_pyname = "(%s) = %%s.pack_option()" % (names,)
         else:
             read_pyname = typ.packed_field_read(read_pyname)
             write_pyname = typ.packed_field_write(

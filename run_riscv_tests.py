@@ -34,6 +34,8 @@ def run(cmd, fn, test_cases):
 
 
 def main():
+    if not glob.glob(base_test_path + "/*.elf"):
+        sys.exit("ERROR: no tests found in " + base_test_path)
     test_cases = []
     for fn in glob.glob(base_test_path + "/rv32*.elf"):
         cmd = "./pydrofoil-riscv --rv32 %s" % (fn, )

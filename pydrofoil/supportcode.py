@@ -1990,6 +1990,13 @@ class SailError(Exception):
         self.msg = msg
 
 
+@objectmodel.dont_inline
+def sail_error(msg):
+    """The generated code uses this if the message isn't a constant. Otherwise it
+    raises a prebuilt SailError."""
+    return SailError(msg)
+
+
 # some helper functions for interfacing with PyPy, completely optional for
 # almost everything except the plugin
 

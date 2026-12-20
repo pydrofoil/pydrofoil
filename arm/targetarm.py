@@ -95,8 +95,17 @@ def _regen_arm():
         f.write(res)
     print "written file", outarm
 
+def disable_source_comments():
+    # The C backend writes the RPython source of every function into the C code,
+    # as comments. Getting the source of all of outarm.py makes the process more
+    # than 2 GB bigger, which is too much for the CI.
+    from rpython.translator.c import funcgen
+    assert hasattr(funcgen, "getsourcelines") # otherwise PyPy has changed
+    funcgen.getsourcelines = lambda func: None
+
 def target(driver, cmdlineargs):
     if driver is not None:
+        disable_source_comments()
         driver.config.translation.suggest(withsmallfuncsets=0)
         driver.config.translation.suggest(output="pydrofoil-arm")
     main = make_code(regen="--no-arm-regen" not in cmdlineargs)

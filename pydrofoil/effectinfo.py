@@ -74,6 +74,19 @@ class EffectInfo(object):
             self.called_builtins | other.called_builtins,
         )
 
+    def extend_all(self, others):
+        # type: (list[EffectInfo]) -> EffectInfo
+        """Like calling extend with all the others, but a lot faster."""
+        if not others:
+            return self
+        return EffectInfo(
+            self.register_reads.union(*[o.register_reads for o in others]),
+            self.register_writes.union(*[o.register_writes for o in others]),
+            self.struct_reads.union(*[o.struct_reads for o in others]),
+            self.struct_writes.union(*[o.struct_writes for o in others]),
+            self.called_builtins.union(*[o.called_builtins for o in others]),
+        )
+
     def __repr__(self):
         return (
             "EffectInfo("
@@ -114,53 +127,88 @@ class _EffectComputationState(object):
             EffectInfo
         )  # type: dict[str, EffectInfo]
         self.caller_map = defaultdict(set)  # type: dict[str, set[str]]
-        self.todo_set = set()  # type: set[str]
         self.graph_map = graph_map
         self.methods = methods
+        # graph name -> (local EffectInfo, list of callee names)
+        self.local_info = {}  # type: dict[str, tuple[EffectInfo, list[str]]]
 
     def analyze_all(self):
-        self.todo_set.update(self.graph_map)
+        # The graphs don't change here, so their own effects and their callees
+        # only need to be computed once.
+        names = set(self.graph_map)
         for method_dict in self.methods.itervalues():
             for graph in method_dict.itervalues():
-                self.todo_set.add(graph.name)
-        while self.todo_set:
-            graph_name = self.todo_set.pop()
-            graph = self.graph_map[graph_name]
-            effect_info = self._get_effect_info_and_update_caller_map(graph)
+                names.add(graph.name)
+        for graph_name in names:
+            self._compute_local_info(self.graph_map[graph_name])
+        # start with the callees, then most graphs are only visited once
+        todo = self._callees_first(names)
+        todo.reverse()
+        todo_set = set(todo)
+        while todo:
+            graph_name = todo.pop()
+            todo_set.remove(graph_name)
+            effect_info, callees = self.local_info[graph_name]
+            effect_info = effect_info.extend_all(
+                [self.effect_map[callee_name] for callee_name in callees]
+            )
             old_effects = self.effect_map[graph_name]
             self.effect_map[graph_name] = effect_info
 
             # Update all callers
             if old_effects != effect_info:
-                self.todo_set.update(self.caller_map[graph_name])
+                for caller_name in self.caller_map[graph_name]:
+                    if caller_name not in todo_set:
+                        todo_set.add(caller_name)
+                        todo.append(caller_name)
 
         return self.effect_map
 
-    def _get_effect_info_and_update_caller_map(self, graph):
-        # type: (Graph) -> EffectInfo
-        effect_info = local_effects(graph)
-        # Add effects from all called functions
+    def _callees_first(self, names):
+        # type: (set[str]) -> list[str]
+        """Post-order of the call graph."""
+        result = []
+        seen = set()
+        for start in names:
+            if start in seen:
+                continue
+            seen.add(start)
+            stack = [(start, iter(self.local_info[start][1]))]
+            while stack:
+                name, callees = stack[-1]
+                for callee in callees:
+                    if callee not in seen:
+                        seen.add(callee)
+                        stack.append(
+                            (callee, iter(self.local_info[callee][1]))
+                        )
+                        break
+                else:
+                    stack.pop()
+                    result.append(name)
+        return result
+
+    def _compute_local_info(self, graph):
+        # type: (Graph) -> None
+        builtins = set()
+        all_callees = set()
         for block in graph.iterblocks():
             for op in block.operations:
                 if type(op) is not Operation:
                     continue
                 if op.name in self.methods:
-                    callees = [
-                        called_graph.name
-                        for called_graph in self.methods[op.name].itervalues()
-                    ]
+                    for called_graph in self.methods[op.name].itervalues():
+                        all_callees.add(called_graph.name)
                 elif op.name in self.graph_map:
-                    callees = [op.name]
+                    all_callees.add(op.name)
                 else:
-                    effect_info = effect_info.add_called_builtin(op.name)
-                    continue
-                for callee_name in callees:
-                    effect_info = effect_info.extend(
-                        self.effect_map[callee_name]
-                    )
-                    self.caller_map[callee_name].add(graph.name)
-
-        return effect_info
+                    builtins.add(op.name)
+        effect_info = local_effects(graph).extend(
+            EffectInfo(called_builtins=frozenset(builtins))
+        )
+        for callee_name in all_callees:
+            self.caller_map[callee_name].add(graph.name)
+        self.local_info[graph.name] = effect_info, sorted(all_callees)
 
 
 def _registers_of_list(value):
@@ -188,29 +236,34 @@ def _registers_of_list(value):
 
 def local_effects(graph):
     # type: (Graph) -> EffectInfo
-    result = EffectInfo()
+    register_reads = set()
+    register_writes = set()
+    struct_reads = set()
+    struct_writes = set()
+    called_builtins = set()
     for block in graph.iterblocks():
         for op in block.operations:
             if isinstance(op, GlobalWrite):
-                result = result.add_register_write(op.name)
+                register_writes.add(op.name)
             elif isinstance(op, GlobalRead):
-                result = result.add_register_read(op.name)
+                register_reads.add(op.name)
             elif isinstance(op, FieldWrite):
-                result = result.add_struct_write(
-                    op.args[0].resolved_type, op.name
-                )
+                struct_writes.add((op.args[0].resolved_type, op.name))
             elif isinstance(op, FieldAccess):
-                result = result.add_struct_read(
-                    op.args[0].resolved_type, op.name
-                )
+                struct_reads.add((op.args[0].resolved_type, op.name))
             elif isinstance(op, Operation) and op.name[0] in ("@", "$"):
-                result = result.add_called_builtin(op.name)
+                called_builtins.add(op.name)
                 if op.name == "@helper_vector_update_inplace_o_i_o":
                     # _optimize_GlobalWrite has removed the GlobalWrite
-                    for name in _registers_of_list(op.args[0]):
-                        result = result.add_register_write(name)
+                    register_writes.update(_registers_of_list(op.args[0]))
 
-    return result
+    return EffectInfo(
+        frozenset(register_reads),
+        frozenset(register_writes),
+        frozenset(struct_reads),
+        frozenset(struct_writes),
+        frozenset(called_builtins),
+    )
 
 
 def compute_all_effects(graph_map, methods={}):

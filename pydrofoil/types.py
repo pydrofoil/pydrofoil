@@ -147,6 +147,8 @@ class Ref(Type):
 
 @unique
 class Vec(Type):
+    uninitialized_value = 'None'
+
     def __init__(self, typ):
         assert isinstance(typ, Type)
         self.typ = typ

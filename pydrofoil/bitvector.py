@@ -649,9 +649,9 @@ class SparseBitVector(BitVector):
     def read_bit(self, pos):
         assert pos < self.size()
         if pos >= 64:
-            return False
+            return r_uint(0)
         mask = r_uint(1) << pos
-        return bool(self.val & mask)
+        return r_uint(bool(self.val & mask))
 
     def update_bit(self, pos, bit):
         assert pos < self.size()
@@ -1117,7 +1117,7 @@ class GenericBitVector(BitVector):
 
     def read_bit(self, pos):
         wordindex, bitindex = _data_indexes(pos)
-        return bool((self.data[wordindex] >> bitindex) & 1)
+        return (self.data[wordindex] >> bitindex) & r_uint(1)
 
     def update_bit(self, pos, bit):
         wordindex, bitindex = _data_indexes(pos)

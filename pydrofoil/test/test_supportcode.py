@@ -1711,6 +1711,20 @@ def test_sparse_add_int():
     assert res.touint() == 0b1000
 
 
+def test_read_bit_always_returns_ruint():
+    # the generated code shifts the result. in RPython a shifted bool is a
+    # signed int, which can't be mixed with r_uints
+    for v in [
+        bitvector.SmallBitVector(64, r_uint(1)),
+        bitvector.SparseBitVector(100, r_uint(1)),
+        bitvector.GenericBitVector(100, [r_uint(1), r_uint(0)]),
+    ]:
+        for pos, expected in [(0, 1), (1, 0), (v.size() - 1, 0)]:
+            res = v.read_bit(pos)
+            assert type(res) is r_uint
+            assert res == expected
+
+
 def test_sparse_read_bit():
     v = SparseBitVector(100, r_uint(0b10101))
     assert v.read_bit(4) == True

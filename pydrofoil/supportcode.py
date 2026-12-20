@@ -127,8 +127,6 @@ make_dummy("platform_barrier")
 make_dummy("print_mem_access")
 make_dummy("print_platform")
 make_dummy("print_reg")
-make_dummy("string_drop")
-make_dummy("string_take")
 make_dummy("string_startswith")
 make_dummy("sub_nat")
 make_dummy("wakeup_request")
@@ -1413,6 +1411,26 @@ def eq_string(machine, a, b):
 @purefunction
 def string_length(machine, s):
     return Integer.fromint(len(s))
+
+
+def _string_index(s, n):
+    # n is a nat, it can be bigger than the string
+    try:
+        index = n.toint()
+    except ValueError:
+        return len(s)
+    assert index >= 0
+    return min(index, len(s))
+
+
+@purefunction
+def string_drop(machine, s, n):
+    return s[_string_index(s, n):]
+
+
+@purefunction
+def string_take(machine, s, n):
+    return s[:_string_index(s, n)]
 
 
 # softfloat

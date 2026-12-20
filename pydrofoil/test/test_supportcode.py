@@ -2757,3 +2757,16 @@ def test_compare_unsigned64():
             assert supportcode.lteq_unsigned64(None, a, b) == (i <= j)
             assert supportcode.gt_unsigned64(None, a, b) == (i > j)
             assert supportcode.gteq_unsigned64(None, a, b) == (i >= j)
+
+
+def test_string_drop_take():
+    s = "0x80000000"
+    assert supportcode.string_drop(None, s, Integer.fromint(2)) == "80000000"
+    assert supportcode.string_take(None, s, Integer.fromint(2)) == "0x"
+    assert supportcode.string_drop(None, s, Integer.fromint(0)) == s
+    assert supportcode.string_take(None, s, Integer.fromint(0)) == ""
+    assert supportcode.string_drop(None, s, Integer.fromint(20)) == ""
+    assert supportcode.string_take(None, s, Integer.fromint(20)) == s
+    big = Integer.fromint(2 ** 62).mul(Integer.fromint(16))
+    assert supportcode.string_drop(None, s, big) == ""
+    assert supportcode.string_take(None, s, big) == s

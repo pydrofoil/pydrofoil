@@ -149,6 +149,7 @@ class Specializer(object):
         block = ir.Block(ops)
         block.next = ir.Return(ops[-1])
         graph = ir.Graph(self.graph.name + "_specialized_" + "_".join(sargs), args, block)
+        graph.specialized_from = self.graph.name
         self.codegen.print_debug_msg("MAKING SPECIALIZATION", graph.name)
         ir._inline(graph, self.codegen, block, len(ops) - 1, self.graph, add_comment=False)
         graph.has_loop = self.graph.has_loop

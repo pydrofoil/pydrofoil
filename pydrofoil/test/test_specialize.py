@@ -354,6 +354,40 @@ def test_results_bubble_up_problem():
     graphs = codegen.extract_needed_extra_graphs([fgraph])
     assert {g.name for g, _ in graphs} == {'g_specialized_bv32__bv32', 'h_specialized_bv32__bv32'}
 
+def test_specialized_recursive_function_not_inlinable():
+    # r is recursive. its specialization for bv32 calls the general r, which
+    # gets specialized to the same copy again. inlining it would never end
+    fa = Argument('fa', SmallFixedBitVector(32))
+    block0 = Block()
+    i0 = block0.emit(Cast, '$cast', [fa], GenericBitVector())
+    i1 = block0.emit(Operation, 'r', [i0], GenericBitVector())
+    block0.next = Return(i1, None)
+    fgraph = Graph('f', [fa], block0)
+
+    ra = Argument('ra', GenericBitVector())
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    i0 = block0.emit(Operation, 'cond', [], Bool())
+    block0.next = ConditionalGoto(i0, block1, block2)
+    block1.next = Return(ra, None)
+    i1 = block2.emit(Operation, 'r', [ra], GenericBitVector())
+    block2.next = Return(i1, None)
+    rgraph = Graph('r', [ra], block0)
+
+    codegen = FakeCodeGen()
+    codegen.should_inline = lambda x: None
+    rspec = Specializer(rgraph, codegen)
+    codegen.specialization_functions['r'] = rspec
+    codegen.schedule_graph_specialization(fgraph)
+    codegen.schedule_graph_specialization(rgraph)
+    codegen.specialize_all()
+    op, = fgraph.startblock.operations
+    assert op.name.startswith('r_specialized_bv32')
+    specgraph = codegen.inlinable_functions.get(op.name)
+    assert specgraph is None
+    assert codegen.all_graph_by_name[op.name].specialized_from == 'r'
+
 def test_inlinability_changes():
     ha = Argument('ha', Int())
     block0 = Block()

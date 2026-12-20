@@ -1041,6 +1041,8 @@ class Graph(object):
         self.args = args
         self.startblock = startblock
         self.has_loop = has_loop
+        # for a specialized copy: the name of the function it was made from
+        self.specialized_from = None
 
     def __repr__(self):
         return "<Graph %s %s>" % (self.name, self.args)
@@ -5050,8 +5052,12 @@ def should_inline(graph, model_specific_should_inline=None):
     ):
         return False
     for op, _ in graph.iterblockops():
-        if isinstance(op, Operation) and op.name == graph.name:
-            return False  # no recursive inlining
+        if isinstance(op, Operation) and (
+            op.name == graph.name or op.name == graph.specialized_from
+        ):
+            # no recursive inlining. a specialized copy calls the general
+            # function, which would be specialized to the copy again
+            return False
     number_ops = len([op for block in blocks for op in block.operations])
     return len(blocks) <= 4 and number_ops < 25
 

@@ -236,6 +236,19 @@ class TypeAttachingVisitor(parse.Visitor):
         ast.resolved_type = typ
         return typ
 
+    def visit_ListOperation(self, ast):
+        listtyp = self.visit(ast.expr)
+        assert isinstance(listtyp, types.List)
+        if ast.name == "@is_empty":
+            typ = types.Bool()
+        elif ast.name == "@hd":
+            typ = listtyp.typ
+        else:
+            assert ast.name == "@tl"
+            typ = listtyp
+        ast.resolved_type = typ
+        return typ
+
     def visit_RefOf(self, ast):
         typ = types.Ref(self.visit(ast.expr))
         ast.resolved_type = typ

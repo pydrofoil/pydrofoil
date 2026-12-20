@@ -666,6 +666,14 @@ class SSABuilder(object):
             return self._addop(ssaop)
         elif isinstance(parseval, parse.Slice):
             return self._build_slice(parseval)
+        elif isinstance(parseval, parse.ListOperation):
+            return self._addop(
+                Operation(
+                    parseval.name,
+                    [self._get_arg(parseval.expr)],
+                    parseval.resolved_type,
+                )
+            )
         elif isinstance(parseval, parse.RefOf):
             arg = self._get_arg(parseval.expr)
             assert isinstance(arg, GlobalRead)

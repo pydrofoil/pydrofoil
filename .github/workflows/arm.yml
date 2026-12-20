@@ -45,7 +45,7 @@ jobs:
         path: |
           arm/armv9.ir
           arm/build/sail_smt_cache
-        key: ${{ matrix.os }}-${{ hashFiles('opam-state.export', 'arm/*.sail', 'arm/merge_bit_patterns.py', 'isla/isla-sail/*.ml', 'sail-arm/arm-v9.4-a/src/*.sail') }}
+        key: ${{ matrix.os }}-${{ hashFiles('opam-state.export', 'arm/*.sail', 'arm/merge_bit_patterns.py', 'jibplugin/*.ml', 'sail-arm/arm-v9.4-a/src/*.sail') }}
         # for an older version rebuild the IR, but reuse its z3 results
         restore-keys: ${{ matrix.os }}-
 

@@ -22,13 +22,13 @@ endif
 	./pypy_binary/bin/python run_riscv_tests.py
 
 .PHONY: regen-sail-ir-files
-regen-sail-ir-files: isla/isla-sail/plugin.cmxs ## Regenerate the JIB IR files from a RISC-V Sail model, needs env variable RISCVMODELCHECKOUT set
+regen-sail-ir-files: jibplugin/plugin.cmxs ## Regenerate the JIB IR files from a RISC-V Sail model, needs env variable RISCVMODELCHECKOUT set
 ifndef RISCVMODELCHECKOUT
 	$(error RISCVMODELCHECKOUT not set)
 endif
 	@# this is not great. ideally the sail model Makefile would have a
 	@# target that generates the JIB files
-	PATH="${realpath isla/isla-sail/}:${PATH}" && export PATH && eval `opam config env --switch=sail/ --set-switch` && cd $(RISCVMODELCHECKOUT) && \
+	PATH="${realpath jibplugin/}:${PATH}" && export PATH && eval `opam config env --switch=sail/ --set-switch` && cd $(RISCVMODELCHECKOUT) && \
 		isla-sail -dno_cast -O -Oconstant_fold -memo_z3 -c_include riscv_prelude.h -c_include riscv_platform.h -c_no_main \
 		--isla-preserve encdec_forwards \
 		model/prelude.sail \
@@ -122,7 +122,7 @@ endif
 		model/main.sail \
 		-o ${PWD}/riscv/riscv_model_RV64 \
 		&& \
-		${PWD}/isla/isla-sail/isla-sail -dno_cast -O -Oconstant_fold -memo_z3 -c_include riscv_prelude.h -c_include riscv_platform.h -c_no_main \
+		${PWD}/jibplugin/isla-sail -dno_cast -O -Oconstant_fold -memo_z3 -c_include riscv_prelude.h -c_include riscv_platform.h -c_no_main \
 		--isla-preserve encdec_forwards \
 		model/prelude.sail \
 		model/riscv_xlen32.sail \
@@ -261,11 +261,11 @@ sail-arm/arm-v9.4-a/src/v8_base.sail: ## Clone the sail-arm submodule
 	git submodule update --init --depth 1
 
 .PHONY: regen-arm-ir-files
-regen-arm-ir-files: sail-arm/arm-v9.4-a/src/v8_base.sail isla/isla-sail/plugin.cmxs pypy_binary/bin/python ## Build ARM IR
+regen-arm-ir-files: sail-arm/arm-v9.4-a/src/v8_base.sail jibplugin/plugin.cmxs pypy_binary/bin/python ## Build ARM IR
 	mkdir -p arm/build
 	cp -r sail-arm/arm-v9.4-a/* arm/build
 	pypy_binary/bin/python arm/merge_bit_patterns.py arm/build/src/*.sail
-	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && make -C arm/build gen_ir ISLA_SPLICE=${PWD}/arm/no_splice.sail
+	PATH=${realpath jibplugin/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && make -C arm/build gen_ir ISLA_SPLICE=${PWD}/arm/no_splice.sail
 	mv arm/build/ir/armv9.ir arm/
 
 ## CHERIoT targets
@@ -282,8 +282,8 @@ sail-cheriot/src/cheri_cap_common.sail: ## Clone the sail-cheriot submodule
 	git submodule update --init --depth 1
 
 .PHONY: regen-cheriot-ir-files
-regen-cheriot-ir-files: sail-cheriot/src/cheri_cap_common.sail isla/isla-sail/plugin.cmxs ## Build CHERIoT IR
-	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
+regen-cheriot-ir-files: sail-cheriot/src/cheri_cap_common.sail jibplugin/plugin.cmxs ## Build CHERIoT IR
+	PATH=${realpath jibplugin/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
 	cd sail-cheriot && \
 	isla-sail  -c_preserve _set_Misa_C -O -Oconstant_fold -memo_z3  -c_include riscv_prelude.h -c_include riscv_platform.h -c_no_main \
 		sail-riscv/model/prelude.sail \
@@ -372,17 +372,14 @@ pypy_binary_nightly:  ## Download a nightly PyPy binary (instead of stable)
 pypy2/rpython/bin/rpython: ## Clone the PyPy submodule
 	git submodule update --init --depth 1
 
-isla/isla-sail/Makefile: ## Clone the isla submodule
-	git submodule update --init --depth 1
-
 sail/libsail.opam: ## Clone the sail submodule
 	git submodule update --init --depth 1
 
 sail/_opam/bin/sail: sail/libsail.opam ## Build sail switch
 	opam switch import opam-state.export --switch sail/ -y
 
-isla/isla-sail/plugin.cmxs: sail/_opam/bin/sail isla/isla-sail/Makefile ## build isla-sail
-	eval `opam config env --switch=sail/ --set-switch` && cd isla/isla-sail && $(MAKE)
+jibplugin/plugin.cmxs: sail/_opam/bin/sail $(wildcard jibplugin/*.ml) ## Build the Sail plugin that generates JIB IR
+	eval `opam config env --switch=sail/ --set-switch` && cd jibplugin && $(MAKE)
 
 
 ## x86 targets
@@ -419,8 +416,8 @@ x86/x86_model.ir:
 	$(MAKE) regen-x86-ir-files
 
 .PHONY: regen-x86-ir-files
-regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR
-	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
+regen-x86-ir-files: jibplugin/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR
+	PATH=${realpath jibplugin/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
 	cd sail-x86/model && \
 	isla-sail -O --Oconstant-fold --memo-z3 --memo-z3-path ${PWD}/x86/z3_cache \
 		--isla-preserve step --isla-preserve run \
@@ -443,7 +440,7 @@ clean:  ## remove build artifacts.
 	make -C pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/ clean
 	rm -rf pydrofoil-arm
 	rm -rf sail/_opam
-	rm -rf isla/isla-sail/plugin.cmxs
+	rm -rf jibplugin/plugin.cmxs
 
 help:   ## Show this help.
 	@echo "\nHelp for various make targets"

@@ -4926,7 +4926,9 @@ def inline(graph, codegen):
         while index < len(block.operations):
             op = block[index]
             if (
-                isinstance(op, Operation)
+                # not a subclass: the name of a FieldAccess is the field name,
+                # which can be the same as the name of a function
+                type(op) is Operation
                 and op.name in codegen.inlinable_functions
             ):
                 subgraph = codegen.inlinable_functions[op.name]

@@ -322,7 +322,7 @@ class SpecializingOptimizer(ir.BaseOptimizer):
         ir.BaseOptimizer.__init__(self, graph, codegen, *args, **kwargs)
 
     def _optimize_op(self, block, index, op):
-        if (isinstance(op, ir.Operation) and
+        if (type(op) is ir.Operation and
                 op.name in self.codegen.specialization_functions):
             specializer = self.codegen.specialization_functions[op.name]
             newop = specializer.specialize_call(op, self)

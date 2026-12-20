@@ -5131,3 +5131,26 @@ def test_available_int64_is_found_without_endless_loop():
     light_simplify(graph, C())
     res = "\n".join(print_graph_construction(graph))
     assert res.count('zz5izDzKz5i64') == 1
+
+
+def test_dont_inline_field_access_with_function_name():
+    # a struct field and a function can have the same name, eg the field
+    # trap of ExceptionContext and the function trap in sail-riscv
+    from pydrofoil import operations  # adds the attributes Struct needs
+    zexc = Argument('zexc', Bool())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@not', [zexc], Bool(), None, None)
+    block0.next = Return(i1, None)
+    trapgraph = Graph('ztrap', [zexc], block0)
+
+    structtyp = Struct('zctx', ('ztrap',), (Bool(),))
+    zctx = Argument('zctx', structtyp)
+    block0 = Block()
+    i2 = block0.emit(FieldAccess, 'ztrap', [zctx], Bool(), None, None)
+    block0.next = Return(i2, None)
+    graph = Graph('zf', [zctx], block0)
+
+    codegen = FakeCodeGen()
+    codegen.inlinable_functions = {'ztrap': trapgraph}
+    inline(graph, codegen)
+    assert graph.startblock.operations == [i2]

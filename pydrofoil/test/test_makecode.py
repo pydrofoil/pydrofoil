@@ -498,3 +498,96 @@ fn zinitializze_registers(zgsz32) {
     res = d['func_zmain'](machine, r_uint(0x1234), r_uint(0x42))
     assert res.ztup0 == 0x1234
     assert res.ztup1 == 0x42
+
+
+@pytest.mark.parametrize("argtyp,restyp,expr,expected", [
+    ("%bv64", "%bv8", "@slice::<8>(zx, 4)", 0x78),
+    ("%bv64", "%bv64", "@slice::<64>(zx, 0)", 0xfedcba9876543789),
+    ("%bv64", "%bv1", "@slice::<1>(@slice::<8>(zx, 4), 3)", 1),
+    ("%bv80", "%bv8", "@slice::<8>(zx, 60)", 0x1f),
+    ("%bv80", "%bv70", "@slice::<70>(zx, 4)", 0x1fedcba987654378),
+    ("%bv80", "%bv80", "@slice::<80>(zx, 0)", 0x1fedcba9876543789),
+    ("%bv", "%bv8", "@slice::<8>(zx, 60)", 0x1f),
+    ("%bv", "%bv70", "@slice::<70>(zx, 4)", 0x1fedcba987654378),
+])
+def test_slice(argtyp, restyp, expr, expected):
+    s = """
+val zmain : (%s) ->  %s
+
+fn zmain(zx) {
+  return = %s `0 1:1-1:2;
+  end;
+}
+
+val zinitializze_registers : (%%unit) ->  %%unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+""" % (argtyp, restyp, expr)
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    d = {}
+    res = py.code.Source(res)
+    exec res.compile() in d
+    machine = d['Machine']()
+    value = 0x1fedcba9876543789
+    if argtyp == "%bv64":
+        arg = r_uint(value & (2 ** 64 - 1))
+    else:
+        arg = bitvector.from_bigint(80, rbigint.fromlong(value))
+    res = d['func_zmain'](machine, arg)
+    width = int(restyp[3:])
+    if width > 64:
+        assert res.size() == width
+        res = res.tobigint().tolong()
+    assert res == expected
+
+
+def test_bvor():
+    s = """
+val zmain : (%bv1) ->  %bv1
+
+fn zmain(zx) {
+  zz40 : %bv1 `0 1:1-1:2;
+  zz40 = zx `0 1:1-1:2;
+  zz40 = @bvor(zz40, 0x0000000000000001) `0 1:1-1:2;
+  return = zz40 `0 1:1-1:2;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    d = {}
+    res = py.code.Source(res)
+    exec res.compile() in d
+    machine = d['Machine']()
+    assert d['func_zmain'](machine, r_uint(0)) == 1
+    assert d['func_zmain'](machine, r_uint(1)) == 1
+
+
+def test_exception_in_function_is_an_error(monkeypatch):
+    # used to be ignored on CI
+    s = """
+val zmain : (%bv1) ->  %bv1
+
+fn zmain(zx) {
+  return = zx `0 1:1-1:2;
+  end;
+}
+"""
+    def broken(*args):
+        raise ValueError("broken")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr("pydrofoil.ir.construct_ir", broken)
+    with pytest.raises(Exception) as info:
+        parse_and_make_code(s, "")
+    assert "couldn't generate code for 1 declarations" in str(info.value)

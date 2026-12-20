@@ -1343,6 +1343,7 @@ def vector_init(machine, length, element):
 
 
 @purefunction
+@objectmodel.specialize.call_location()  # argtype is always just list
 def vec_length_unwrapped_res(machine, l):
     return len(l)
 

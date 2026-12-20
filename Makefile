@@ -261,9 +261,12 @@ sail-arm/arm-v9.4-a/src/v8_base.sail: ## Clone the sail-arm submodule
 	git submodule update --init --depth 1
 
 .PHONY: regen-arm-ir-files
-regen-arm-ir-files: sail-arm/arm-v9.4-a/src/v8_base.sail isla/isla-sail/plugin.cmxs ## Build ARM IR
-	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` &&  make -C sail-arm/arm-v9.4-a/ gen_ir
-	mv sail-arm/arm-v9.4-a/ir/armv9.ir arm/
+regen-arm-ir-files: sail-arm/arm-v9.4-a/src/v8_base.sail isla/isla-sail/plugin.cmxs pypy_binary/bin/python ## Build ARM IR
+	mkdir -p arm/build
+	cp -r sail-arm/arm-v9.4-a/* arm/build
+	pypy_binary/bin/python arm/merge_bit_patterns.py arm/build/src/*.sail
+	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && make -C arm/build gen_ir ISLA_SPLICE=${PWD}/arm/no_splice.sail
+	mv arm/build/ir/armv9.ir arm/
 
 ## CHERIoT targets
 
@@ -386,7 +389,7 @@ isla/isla-sail/plugin.cmxs: sail/_opam/bin/sail isla/isla-sail/Makefile ## build
 
 # pydrofoil-x86-translated-test needs SeaBIOS (package seabios), use
 # X86_BINARY=pydrofoil-x86-nojit to test the version without a JIT.
-# regen-x86-ir-files takes about 10 minutes and needs Sail 0.20.3.
+# regen-x86-ir-files takes about 10 minutes.
 
 .PHONY: pydrofoil-x86-test
 pydrofoil-x86-test: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Run the x86 emulator unit tests
@@ -416,7 +419,7 @@ x86/x86_model.ir:
 	$(MAKE) regen-x86-ir-files
 
 .PHONY: regen-x86-ir-files
-regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR, needs Sail 0.20.3
+regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR
 	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
 	cd sail-x86/model && \
 	isla-sail -O --Oconstant-fold --memo-z3 --memo-z3-path ${PWD}/x86/z3_cache \

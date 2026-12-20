@@ -50,7 +50,7 @@ jobs:
         path: |
           ~/.opam
           sail/_opam
-        key: ${{ matrix.os }}
+        key: ${{ matrix.os }}-${{ hashFiles('opam-state.export') }}
 
     - name: Setup opam
       if: steps.cache-opam-restore.outputs.cache-hit != 'true'

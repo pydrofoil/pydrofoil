@@ -227,6 +227,15 @@ class TypeAttachingVisitor(parse.Visitor):
         ast.resolved_type = restyp
         return restyp
 
+    def visit_Slice(self, ast):
+        self.visit(ast.expr)
+        if ast.width <= 64:
+            typ = types.SmallFixedBitVector(ast.width)
+        else:
+            typ = types.BigFixedBitVector(ast.width)
+        ast.resolved_type = typ
+        return typ
+
     def visit_RefOf(self, ast):
         typ = types.Ref(self.visit(ast.expr))
         ast.resolved_type = typ

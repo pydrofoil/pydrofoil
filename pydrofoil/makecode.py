@@ -772,6 +772,11 @@ class __extend__(parse.File):
         codegen.print_persistent_msg(
             "AST WALKING DONE, took seconds:", round(t2 - t1, 2)
         )
+        if failure_count:
+            raise Exception(
+                "couldn't generate code for %s declarations, see above"
+                % failure_count
+            )
 
 
 class __extend__(parse.Declaration):

@@ -4398,6 +4398,21 @@ block0.next = Return(i1, None)
 graph = Graph('zf', [zpaddr], block0)
 ''')
 
+def test_packed_field_cast_of_pack():
+    zx = Argument('zx', GenericBitVector())
+    block0 = Block()
+    i1 = block0.emit(PackPackedField, '$pack', [zx], Packed(GenericBitVector()), None, None)
+    i2 = block0.emit(Operation, '@packed_field_cast_smallfixedbitvector', [MachineIntConstant(64), i1], SmallFixedBitVector(64), None, None)
+    block0.next = Return(i2)
+    graph = Graph('zf', [zx], block0)
+    check_optimize(graph, '''
+zx = Argument('zx', GenericBitVector())
+block0 = Block()
+i1 = block0.emit(Cast, '$cast', [zx], SmallFixedBitVector(64), None, None)
+block0.next = Return(i1, None)
+graph = Graph('zf', [zx], block0)
+''')
+
 def test_ones():
     zwidth = Argument('zwidth', MachineInt())
     block0 = Block()

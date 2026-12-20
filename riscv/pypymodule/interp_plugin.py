@@ -444,6 +444,17 @@ def _init_functions(machinecls, functions):
         function_info_dict[function_info[1]] = function_info
         _make_function(function_info, d, machinecls)
 
+    # Sail generates a variant with the suffix _infallible for mappings that
+    # cover all cases, and then usually only that one is used (and the other one
+    # removed as dead code). make it available under the regular name too
+    suffix = "_infallible"
+    for sail_name in list(d):
+        if sail_name.endswith(suffix):
+            name = sail_name[:-len(suffix)]
+            if name not in d:
+                adaptor = d[name] = d[sail_name]
+                adaptor.sail_name = name
+
     # for sail_name in list(d):
     #    if not sail_name.endswith('_backwards'):
     #        continue

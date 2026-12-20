@@ -171,7 +171,7 @@ stdenv.mkDerivation (finalAttrs: {
   buildPhase = ''
     runHook preBuild
 
-    make -C pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/ softfloat.o
+    make -C pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/ softfloat.o
     pkg-config libffi
 
     cd pypy2/pypy/goal

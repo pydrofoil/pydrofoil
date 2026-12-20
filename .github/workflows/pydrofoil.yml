@@ -46,7 +46,7 @@ jobs:
 
     - name: Test with pytest
       run: |
-        make pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/softfloat.o
+        make pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o
         ./pypy_binary/bin/python -X faulthandler pypy2/pytest.py -v pydrofoil/ riscv/
 
     - name: Test Coverage for Bitvectors, Integers and Reals

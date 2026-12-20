@@ -3,8 +3,8 @@ from rpython.rtyper.lltypesystem import rffi
 from rpython.translator.tool.cbuild import ExternalCompilationInfo
 
 CUR_DIR = os.path.dirname(os.path.realpath(__file__))
-INC_DIR = os.path.join(CUR_DIR, "SoftFloat-3e/source/include/")
-LIB_DIR = os.path.join(CUR_DIR, "SoftFloat-3e/build/Linux-RISCV-GCC/")
+INC_DIR = os.path.join(CUR_DIR, "berkeley-softfloat-3/source/include/")
+LIB_DIR = os.path.join(CUR_DIR, "berkeley-softfloat-3/build/pydrofoil/")
 
 SRC_FILE = os.path.join(CUR_DIR, "pydrofoil_softfloat.c")
 LIB_FILE = os.path.join(LIB_DIR, "softfloat.o")
@@ -87,4 +87,8 @@ f64lt_quiet = rffi.llexternal("f64lt_quiet", [rffi.ULONGLONG, rffi.ULONGLONG], r
 f16muladd = rffi.llexternal("f16muladd", [rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
 f32muladd = rffi.llexternal("f32muladd", [rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
 f64muladd = rffi.llexternal("f64muladd", [rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
+f16roundtoint = rffi.llexternal("f16roundtoint", [rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
+f32roundtoint = rffi.llexternal("f32roundtoint", [rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
+f64roundtoint = rffi.llexternal("f64roundtoint", [rffi.ULONGLONG, rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
+f32tobf16 = rffi.llexternal("f32tobf16", [rffi.ULONGLONG, rffi.ULONGLONG], rffi.ULONGLONG, compilation_info=info)
 

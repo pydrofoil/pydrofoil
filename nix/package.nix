@@ -71,7 +71,7 @@ stdenv.mkDerivation (finalAttrs: {
   buildPhase = ''
     runHook preBuild
 
-    make -C pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/ softfloat.o
+    make -C pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/ softfloat.o
     pkg-config libffi
 
     # export PYTHONPATH=$PWD:${pypy2_}/lib/pypy2.7/site-packages # not sure if this is still needed

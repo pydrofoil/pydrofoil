@@ -5,11 +5,11 @@ ALL: pydrofoil-riscv
 ## RISC-V targets:
 
 .PHONY: pydrofoil-riscv
-pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/softfloat.o ## Build the pydrofoil RISC-V emulator
+pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o ## Build the pydrofoil RISC-V emulator
 	pkg-config libffi # if this fails, libffi development headers aren't installed
 	PYTHONPATH=. pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -Ojit --output=pydrofoil-riscv riscv/targetriscv.py
 
-pydrofoil-test: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/softfloat.o ## Run the pydrofoil implementation-level unit tests
+pydrofoil-test: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o ## Run the pydrofoil implementation-level unit tests
 	./pypy_binary/bin/python pypy2/pytest.py -v pydrofoil/ riscv/
 
 .PHONY: pypy-c-pydrofoil-riscv
@@ -216,13 +216,13 @@ endif
 		-o ${PWD}/riscv/riscv_model_RV32 && \
 		git describe --long --dirty --abbrev=10 --always --tags --first-parent > ${PWD}/riscv/riscv_model_version
 
-pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/softfloat.o:
-	make -C pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/ softfloat.o
+pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o:
+	make -C pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/ softfloat.o
 
 ## PyPy Pydrofoil RISC-V plugin targets:
 
 .PHONY: pypy-c-pydrofoil-riscv
-pypy-c-pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/softfloat.o ## Build PyPy with Pydrofoil RISC-V plugin
+pypy-c-pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o ## Build PyPy with Pydrofoil RISC-V plugin
 	pkg-config libffi # if this fails, libffi development headers arent installed
 	rm -f pypy-c-pydrofoil-riscv
 	cd pypy2/pypy/goal && \
@@ -445,7 +445,7 @@ clean:  ## remove build artifacts.
 	rm -rf docs/_build
 	rm -rf pypy_binary
 	rm -rf pydrofoil-riscv-tests.xml
-	make -C pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/ clean
+	make -C pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/ clean
 	rm -rf pydrofoil-arm
 	rm -rf sail/_opam
 	rm -rf jibplugin/plugin.cmxs

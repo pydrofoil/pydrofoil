@@ -69,5 +69,11 @@ RPY_EXPORTED uint64_t f16muladd(uint64_t rm, uint64_t v1, uint64_t v2, uint64_t 
 RPY_EXPORTED uint64_t f32muladd(uint64_t rm, uint64_t v1, uint64_t v2, uint64_t v3);
 RPY_EXPORTED uint64_t f64muladd(uint64_t rm, uint64_t v1, uint64_t v2, uint64_t v3);
 
+RPY_EXPORTED uint64_t f16roundtoint(uint64_t rm, uint64_t v1, uint64_t exact);
+RPY_EXPORTED uint64_t f32roundtoint(uint64_t rm, uint64_t v1, uint64_t exact);
+RPY_EXPORTED uint64_t f64roundtoint(uint64_t rm, uint64_t v1, uint64_t exact);
+
+RPY_EXPORTED uint64_t f32tobf16(uint64_t rm, uint64_t v1);
+
 #endif
 

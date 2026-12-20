@@ -489,3 +489,35 @@ uint64_t f64muladd(uint64_t rm, uint64_t v1, uint64_t v2, uint64_t v3) {
     return (uint64_t)res.v;
 }
 
+
+uint64_t f16roundtoint(uint64_t rm, uint64_t v1, uint64_t exact) {
+    softfloat_exceptionFlags = 0;
+    softfloat_roundingMode = (uint_fast8_t)rm;
+    float16_t fv1 = { (uint16_t)v1 };
+    float16_t res = f16_roundToInt(fv1, (uint_fast8_t)rm, exact != 0);
+    return (uint64_t)res.v & 0xffff;
+}
+
+uint64_t f32roundtoint(uint64_t rm, uint64_t v1, uint64_t exact) {
+    softfloat_exceptionFlags = 0;
+    softfloat_roundingMode = (uint_fast8_t)rm;
+    float32_t fv1 = { (uint32_t)v1 };
+    float32_t res = f32_roundToInt(fv1, (uint_fast8_t)rm, exact != 0);
+    return (uint64_t)res.v & 0xffffffff;
+}
+
+uint64_t f64roundtoint(uint64_t rm, uint64_t v1, uint64_t exact) {
+    softfloat_exceptionFlags = 0;
+    softfloat_roundingMode = (uint_fast8_t)rm;
+    float64_t fv1 = { (uint64_t)v1 };
+    float64_t res = f64_roundToInt(fv1, (uint_fast8_t)rm, exact != 0);
+    return (uint64_t)res.v;
+}
+
+uint64_t f32tobf16(uint64_t rm, uint64_t v1) {
+    softfloat_exceptionFlags = 0;
+    softfloat_roundingMode = (uint_fast8_t)rm;
+    float32_t fv1 = { (uint32_t)v1 };
+    bfloat16_t res = f32_to_bf16(fv1);
+    return (uint64_t)res.v & 0xffff;
+}

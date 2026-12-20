@@ -227,7 +227,7 @@ pypy-c-pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofo
 	rm -f pypy-c-pydrofoil-riscv
 	cd pypy2/pypy/goal && \
 	PYTHONPATH=../../../ ../../../pypy_binary/bin/python ../../rpython/bin/rpython -Ojit targetpypystandalone.py --ext=riscv.pypymodule && \
-	mv pypy3.11-c pypy-c-pydrofoil-riscv && \
+	mv pypy3.12-c pypy-c-pydrofoil-riscv && \
 	./pypy-c-pydrofoil-riscv ../../lib_pypy/pypy_tools/build_cffi_imports.py && \
 	cd -
 	ln -s pypy2/pypy/goal/pypy-c-pydrofoil-riscv pypy-c-pydrofoil-riscv
@@ -237,12 +237,12 @@ pypy-c-pydrofoil-riscv-package: ## Package PyPy with Pydrofoil RISC-V plugin
 	cd pypy2/pypy/goal && \
 	../../../pypy_binary/bin/python ../tool/release/package.py --override_pypy_c=pypy-c-pydrofoil-riscv --make-portable --archive-name=pypy-pydrofoil-scripting-experimental --targetdir=../../../
 
-pypy2/lib/pypy3.11/site-packages/pytest/__init__.py:
+pypy2/lib/pypy3.12/site-packages/pytest/__init__.py:
 	./pypy-c-pydrofoil-riscv -m ensurepip
 	./pypy-c-pydrofoil-riscv -m pip install pytest pdbpp
 
 .PHONY: plugin-riscv-tests
-plugin-riscv-tests: pypy2/lib/pypy3.11/site-packages/pytest/__init__.py ## Run the tests for the PyPy Pydrofoil RISC-V plugin
+plugin-riscv-tests: pypy2/lib/pypy3.12/site-packages/pytest/__init__.py ## Run the tests for the PyPy Pydrofoil RISC-V plugin
 	./pypy-c-pydrofoil-riscv -m pytest riscv/pypymodule/test/apptest_plugin.py
 	#./pypy-c-pydrofoil-riscv -m pytest riscv/plugin/
 
@@ -382,32 +382,28 @@ isla/isla-sail/plugin.cmxs: sail/_opam/bin/sail isla/isla-sail/Makefile ## build
 	eval `opam config env --switch=sail/ --set-switch` && cd isla/isla-sail && $(MAKE)
 
 
-# x86 targets
+## x86 targets
 
-# These are not in 'make help' and the documentation on purpose: pydrofoil-x86
-# needs https://github.com/pypy/pypy/pull/5943 to work reliably. Until the pypy2
-# submodule contains that, use pydrofoil-x86-nojit.
-#
 # pydrofoil-x86-translated-test needs SeaBIOS (package seabios), use
 # X86_BINARY=pydrofoil-x86-nojit to test the version without a JIT.
 # regen-x86-ir-files takes about 10 minutes and needs Sail 0.20.3.
 
 .PHONY: pydrofoil-x86-test
-pydrofoil-x86-test: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o
+pydrofoil-x86-test: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Run the x86 emulator unit tests
 	PYTHONPATH=. ./pypy_binary/bin/python pypy2/pytest.py -v x86/
 
 .PHONY: pydrofoil-x86
-pydrofoil-x86: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o
+pydrofoil-x86: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Build the Pydrofoil x86 emulator
 	PYTHONPATH=. ./pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -Ojit --output=pydrofoil-x86 x86/targetx86.py
 
 X86_BINARY ?= pydrofoil-x86
 
 .PHONY: pydrofoil-x86-translated-test
-pydrofoil-x86-translated-test: pypy_binary/bin/python
+pydrofoil-x86-translated-test: pypy_binary/bin/python ## Test the x86 emulator binary, needs SeaBIOS
 	PYDROFOIL_X86=${PWD}/${X86_BINARY} ./pypy_binary/bin/python pypy2/pytest.py -v x86/test/test_translated.py
 
 .PHONY: pydrofoil-x86-nojit
-pydrofoil-x86-nojit: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o
+pydrofoil-x86-nojit: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Build the Pydrofoil x86 emulator without a JIT
 	PYTHONPATH=. ./pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -O2 --output=pydrofoil-x86-nojit x86/targetx86.py
 
 x86/platform/platform.o: $(wildcard x86/platform/*.cpp x86/platform/*.h) sail-x86/system-emu/devices.h
@@ -420,7 +416,7 @@ x86/x86_model.ir:
 	$(MAKE) regen-x86-ir-files
 
 .PHONY: regen-x86-ir-files
-regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h
+regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR, needs Sail 0.20.3
 	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
 	cd sail-x86/model && \
 	isla-sail -O --Oconstant-fold --memo-z3 --memo-z3-path ${PWD}/x86/z3_cache \

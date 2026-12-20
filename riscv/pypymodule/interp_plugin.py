@@ -14,6 +14,10 @@ from riscv import supportcoderiscv
 from pydrofoil import mem as mem_mod
 from pydrofoil.bitvector import BitVector, ruint_mask
 from pydrofoil import types
+# must be imported before translation starts: it sets the typedefs of the Sail
+# types. otherwise the annotator can see the types without a typedef first, then
+# space.type() returns NULL for them
+from riscv.pypymodule import interp_types
 
 
 def _patch_machineclasses(machinecls64=None, machinecls32=None, space=None):

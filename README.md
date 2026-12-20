@@ -24,9 +24,14 @@ provides. Booting Linux on that emulator [is
 possible](https://docs.pydrofoil.org/en/latest/arm.html#booting-linux), at least
 up to the point where the init process starts.
 
-The most recent ISA that is experimentally supported is
+Another ISA that is experimentally supported is
 [CHERIoT](https://cheriot.org/), a variant of the 32-bit CHERI-RISC-V ISA aimed
 at supporting secure IoT devices.
+
+The most recent addition is an experimental emulator for
+[x86-64](https://docs.pydrofoil.org/en/latest/x86.html), based on the
+[sail-x86 model](https://github.com/shina-lab/sail-x86). It can boot Linux and
+FreeDOS.
 
 See https://docs.pydrofoil.org for the complete documentation. To read a more
 thorough description of how the project works, please refer to our

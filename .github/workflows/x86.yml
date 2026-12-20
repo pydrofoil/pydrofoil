@@ -35,18 +35,16 @@ jobs:
       run: |
         make pydrofoil-x86-test
 
-    # XXX build pydrofoil-x86 instead once the pypy2 submodule contains
-    # https://github.com/pypy/pypy/pull/5943, the JIT doesn't work without that
     - name: Translate
       run: |
-        make pydrofoil-x86-nojit
+        make pydrofoil-x86
 
     - name: Test the binary, boot SeaBIOS
       run: |
-        make pydrofoil-x86-translated-test X86_BINARY=pydrofoil-x86-nojit
+        make pydrofoil-x86-translated-test
 
     - name: Upload binary
       uses: actions/upload-artifact@v4
       with:
-        name: pydrofoil-x86-nojit
-        path: ./pydrofoil-x86-nojit
+        name: pydrofoil-x86
+        path: ./pydrofoil-x86

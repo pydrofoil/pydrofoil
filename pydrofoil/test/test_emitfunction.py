@@ -64,3 +64,22 @@ def test_vector_read_restore():
     gpr = [r_uint(i) for i in range(4)]
     emit_and_run(Graph("f", [], block), gpr)
     assert gpr == [0, 1, 2, 3]
+
+
+def test_fallback_to_call_with_single_use_argument():
+    # the bounds aren't constant, so the call to supportcode is generated. its
+    # argument is an expression that is used only once
+    block = Block()
+    n = block.emit(Operation, "@vector_access_bv_i",
+                   [SmallBitVectorConstant(2, BV64), MachineIntConstant(1)],
+                   SmallFixedBitVector(1))
+    high = block.emit(Operation, "@unsigned_bv", [n, MachineIntConstant(1)],
+                      MachineInt())
+    inner = block.emit(
+        Operation, "@xor_vec_bv_bv",
+        [SmallBitVectorConstant(0xf0, BV64), SmallBitVectorConstant(0x3, BV64)],
+        BV64)
+    res = block.emit(Operation, "@vector_subrange_fixed_bv_i_i",
+                     [inner, high, MachineIntConstant(0)], BV64)
+    block.next = Return(res)
+    assert emit_and_run(Graph("f", [], block), [r_uint(0)] * 4) == 0x3

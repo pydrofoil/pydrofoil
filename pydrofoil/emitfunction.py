@@ -207,6 +207,8 @@ class CodeEmitter(object):
                 name = "@not"
             elif n == "supportcode.eq_anything":
                 name = "@eq"
+        # getting the arguments works only once, if they are used only here
+        sargs = [self._get_arg(arg) for arg in op.args]
         if name.startswith("@"):
             meth = getattr(
                 op.args[0].resolved_type,
@@ -216,13 +218,14 @@ class CodeEmitter(object):
             if meth:
                 res = meth(
                     self.codegen,
-                    [self._get_arg(arg) for arg in op.args],
+                    sargs,
                     argtyps,
                     restyp,
                 )
-                self._op_helper(op, res)
-                return
-        args = self._get_args(op.args)
+                if res is not None:
+                    self._op_helper(op, res)
+                    return
+        args = ", ".join(sargs)
         opname = codegen.getname(name)
         info = codegen.getinfo(name)
         if isinstance(info.typ, types.Function) or opname.startswith(

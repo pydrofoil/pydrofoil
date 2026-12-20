@@ -30,6 +30,9 @@ jobs:
       with:
         repository: riscv/sail-riscv
         path: sail-riscv
+        # the version that the model in riscv/ was generated from, newer ones
+        # don't contain the binaries of the tests any more
+        ref: 87f8bb34d629163563515a82102c48b722ab9058
 
     - name: Set up PyPy 2.7
       uses: actions/setup-python@v5

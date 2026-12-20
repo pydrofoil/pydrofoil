@@ -79,9 +79,14 @@ let zencode_id id = Util.zencode_string (string_of_id id)
 module StringSet = Set.Make(String)
 module StringMap = Map.Make(String)
 
+(* The external function that the reads of the configuration are compiled to.
+   It gets the key as a string, with dots between the parts. *)
+let config_read_id = "config_read"
+
 let string_of_name =
   let ssa_num n = if n = -1 then "" else ("/" ^ string_of_int n) in
   function
+  | Jib.Abstract id -> "abstract_" ^ zencode_id id
   | Gen (v1, v2, n) -> Util.zencode_string (string_of_int v1 ^ "." ^ string_of_int v2) ^ ssa_num n
   | Name (id, n) -> zencode_id id ^ ssa_num n
   | Have_exception n ->
@@ -180,6 +185,9 @@ module Ir_formatter = struct
          add_instr n buf indent (string_of_name id ^ " : " ^ C.typ ctyp ^ output_loc l)
       | I_init (ctyp, id, Init_cval cval) | I_reinit (ctyp, id, cval) ->
          add_instr n buf indent (string_of_name id ^ " : " ^ C.typ ctyp ^ " = " ^ C.value cval ^ output_loc l)
+      | I_init (_, _, (Init_json_key _ | Init_static _)) ->
+         (* reads of the configuration are replaced before they are compiled, see config_read_id *)
+         Reporting.unreachable l __POS__ "Unexpected read of the configuration"
       | I_clear (ctyp, id) ->
          add_instr n buf indent ("!" ^ string_of_name id)
       | I_label label ->
@@ -256,6 +264,20 @@ module Ir_formatter = struct
       | CDEF_type (CTD_variant (id, _, ids)) ->
           Buffer.add_string buf (sprintf "%s %s {\n  %s\n}" (C.keyword "union") (zencode_id id) (Util.string_of_list ",\n  " id_ctyp ids))
       | CDEF_type (CTD_abbrev _) -> ()
+      | CDEF_type (CTD_abstract (id, ctyp, init)) ->
+         (* print only the configuration key, not the code that reads it *)
+         let key =
+           match init with
+           | CTDI_none -> None
+           | CTDI_instrs instrs ->
+              List.find_map (function I_aux (I_init (_, _, Init_json_key parts), _) -> Some parts | _ -> None) instrs
+         in
+         begin match key with
+         | Some parts ->
+            Buffer.add_string buf (sprintf "%s %s : %s = \"%s\"" (C.keyword "abstract") (string_of_name (Jib.Abstract id)) (C.typ ctyp) (String.concat "." parts))
+         | None ->
+            raise (Reporting.err_general (id_loc id) "Abstract types need a configuration key or the --instantiate option")
+         end
       | CDEF_let (_, bindings, instrs) ->
          let instrs = C.modify_instrs instrs in
          let label_map = C.make_label_map instrs in

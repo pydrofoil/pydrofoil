@@ -206,7 +206,23 @@ module Ir_config : Jib_compile.CONFIG = struct
 
     | _ -> Reporting.unreachable l  __POS__ ("No C type for type " ^ string_of_typ typ)
 
-  let optimize_anf _ aexp = aexp
+  (* By default, Sail compiles "config a.b" to code that looks up the value in a
+     JSON object and converts it the first time that it is needed. Turn it into
+     a simple call config_read("a.b") instead. *)
+  let optimize_anf _ aexp =
+    let open Anf in
+    let key_part = function
+      | AV_lit (L_aux (L_string part, _), _) -> part
+      | _ -> Reporting.unreachable Parse_ast.Unknown __POS__ "Invalid argument when compiling config key"
+    in
+    let replace annot id args typ =
+      match id with
+      | Extern (id, _) when string_of_id id = "sail_config_get" ->
+         let key = String.concat "." (List.map key_part args) in
+         AE_app (Extern (mk_id Jib_ir.config_read_id, Some typ), [AV_lit (mk_lit (L_string key), string_typ)], typ)
+      | _ -> AE_app (id, args, typ)
+    in
+    map_functions replace aexp
 
   let unroll_loops = None
   let make_call_precise _ _ _ _ = true
@@ -369,4 +385,6 @@ let _ =
     ~options:isla_options
     ~pre_parse_hook:isla_initialize
     ~rewrites:isla_rewrites
+    ~supports_abstract_types:true
+    ~supports_runtime_config:true
     isla_target

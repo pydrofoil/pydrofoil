@@ -15,6 +15,13 @@ from rpython.rlib.rrandom import Random
 
 
 class Globals(BaseGlobals):
+    # set once from the configuration, at startup
+    _immutable_fields_ = [
+        "reservation_set_addr_mask?", "reservation_require_exact_addr?",
+        "reservation_invalidate_on_same_hart_store?",
+        "instructions_per_tick?", "max_time_to_wait?",
+    ]
+
     def __init__(self):
         BaseGlobals.__init__(self)
         self.random = Random(1)
@@ -234,10 +241,30 @@ def load_elf(machine, fn):
     return entry, intmask(img.symbols["tohost"])
 
 
-def make_runner(outriscv):
-    """ Return the functions that initialize and run a machine of the generated
-    module outriscv. They are closures because RPython can't pass modules
-    around. """
+def make_runner(outriscv, name="rv64"):
+    """ Return a Machine subclass for the JIT and the functions that
+    initialize and run it, for the generated module outriscv. They are made
+    here because RPython can't pass modules around. """
+
+    def get_printable_location(pc, tick, insn_limit, g):
+        if tick:
+            return "TICK 0x%x" % (pc,)
+        return "%s 0x%x" % (name, pc)
+
+    driver = jit.JitDriver(
+        get_printable_location=get_printable_location,
+        greens=["pc", "tick", "insn_limit", "g"],
+        reds=["step_no", "insn_cnt", "wait_steps_remaining", "machine"],
+        virtualizables=["machine"],
+        name=name,
+        is_recursive=True,
+    )
+
+    class Machine(outriscv.Machine):
+        _virtualizable_ = [
+            "_reg_zminstret", "_reg_zPC", "_reg_znextPC", "_reg_zmstatus",
+            "_reg_zmip", "_reg_zmie", "_reg_zsatp", "_reg_zx1", "_reg_zx15",
+        ]
 
     def init_model(machine, entry, tohost):
         """ The equivalent of ModelImpl::init_sail_impl """
@@ -249,36 +276,56 @@ def make_runner(outriscv):
 
     def run(machine, insn_limit=0):
         """ The main loop, like run_sail in c_emulator/riscv_sim.cpp. Returns
-        the number of instructions that were executed. """
+        the number of instructions that were executed. The clock tick is a
+        loop iteration of its own, so that the JIT sees it as a separate
+        green "instruction". """
         g = machine.g
-        max_wait_steps = g.max_time_to_wait
-        insns_per_tick = g.instructions_per_tick
         wait_steps_remaining = 0
         step_no = 0
         insn_cnt = 0
-        while not machine._reg_zhtif_done and (
-            insn_limit == 0 or step_no < insn_limit
-        ):
+        tick = False
+        while 1:
+            driver.jit_merge_point(
+                pc=machine._reg_zPC, tick=tick, insn_limit=insn_limit, g=g,
+                step_no=step_no, insn_cnt=insn_cnt,
+                wait_steps_remaining=wait_steps_remaining, machine=machine)
+            if machine._reg_zhtif_done or (
+                insn_limit != 0 and step_no >= insn_limit
+            ):
+                break
+            if tick:
+                outriscv.func_ztick_clock(machine, ())
+                tick = False
+                continue
+            prev_pc = machine._reg_zPC
+            jit.promote(machine._reg_zmstatus.zbits)
+            jit.promote(machine._reg_zmisa.zbits)
             is_waiting = outriscv.func_ztry_step(
                 machine, Integer.fromint(step_no), wait_steps_remaining == 0
             )
             if is_waiting:
                 if wait_steps_remaining == 0:
-                    wait_steps_remaining = max_wait_steps
+                    wait_steps_remaining = g.max_time_to_wait
                 else:
                     wait_steps_remaining -= 1
             else:
                 wait_steps_remaining = 0
                 step_no += 1
                 insn_cnt += 1
-            if insn_cnt == insns_per_tick:
+            if insn_cnt == g.instructions_per_tick:
                 insn_cnt = 0
-                outriscv.func_ztick_clock(machine, ())
+                tick = True
             elif wait_steps_remaining > 0:
-                outriscv.func_ztick_clock(machine, ())
+                tick = True
+            elif prev_pc >= machine._reg_zPC:  # backward jump
+                driver.can_enter_jit(
+                    pc=machine._reg_zPC, tick=tick, insn_limit=insn_limit,
+                    g=g, step_no=step_no, insn_cnt=insn_cnt,
+                    wait_steps_remaining=wait_steps_remaining,
+                    machine=machine)
         return step_no
 
-    return init_model, run
+    return Machine, init_model, run
 
 
 # command line
@@ -337,7 +384,7 @@ def load_config(schema, fixed, default_config, config_file, overrides):
 
 
 def get_main(outriscv, default_config):
-    init_model, run = make_runner(outriscv)
+    Machine, init_model, run = make_runner(outriscv)
     schema = outriscv._config_schema
     fixed = outriscv._config_fixed
     def main(argv):
@@ -350,6 +397,7 @@ def get_main(outriscv, default_config):
             return 1
 
     def _main(argv):
+        jit.set_param(None, "trace_limit", 20000)
         if parse_flag(argv, "--help") or parse_flag(argv, "-h"):
             print HELP % (argv[0],)
             return 0
@@ -379,7 +427,7 @@ def get_main(outriscv, default_config):
 
         json = load_config(schema, fixed, default_config, config_file,
                            overrides)
-        machine = outriscv.Machine(outriscv.Config(json))
+        machine = Machine(outriscv.Config(json))
         machine.g.init_from_json(json)
         if not outriscv.func_zconfig_is_valid(machine, ()):
             print "invalid configuration, see above"

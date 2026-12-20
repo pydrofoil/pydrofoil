@@ -28,14 +28,50 @@ class ConfigBase(object):
 
 def load(source, schema, fixed):
     """ Parse and check the configuration source, return it as JSON. """
+    json = parse(source)
+    check(json, schema, fixed)
+    return json
+
+
+def parse(source):
     try:
-        json = jsonparser.loads(source)
+        return jsonparser.loads(source)
     except jsonparser.JsonError as e:
         raise ConfigError([e.tostring()])
+
+
+def check(json, schema, fixed):
     errors = configschema.validate(schema, fixed, json)
     if errors:
         raise ConfigError(errors)
-    return json
+
+
+def merge(base, override, path=""):
+    """ Return base with the settings of override replacing those in base,
+    like --config-override of the C++ emulator of sail-riscv: objects are
+    merged recursively, an override can't add new keys. If both objects have
+    a single, different key they are the variants of a union, and the override
+    replaces it. """
+    if base.is_object and override.is_object:
+        basedict = base.value_object()
+        overridedict = override.value_object()
+        if len(basedict) == 1 and len(overridedict) == 1:
+            if basedict.keys()[0] != overridedict.keys()[0]:
+                return override
+        res = basedict.copy()
+        for key, value in overridedict.iteritems():
+            keypath = path + "." + key if path else key
+            if key not in basedict:
+                raise ConfigError(
+                    ["can't override '%s': config overrides can't add new "
+                     "settings" % keypath])
+            res[key] = merge(basedict[key], value, keypath)
+        return jsonparser.JsonObject(res)
+    if base.typename != override.typename:
+        raise ConfigError(
+            ["can't override '%s', which is %s, with %s" % (
+                path, base.typename, override.typename)])
+    return override
 
 
 def lookup(json, path):

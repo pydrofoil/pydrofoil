@@ -227,7 +227,7 @@ pypy-c-pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofo
 	rm -f pypy-c-pydrofoil-riscv
 	cd pypy2/pypy/goal && \
 	PYTHONPATH=../../../ ../../../pypy_binary/bin/python ../../rpython/bin/rpython -Ojit targetpypystandalone.py --ext=riscv.pypymodule && \
-	mv pypy3.11-c pypy-c-pydrofoil-riscv && \
+	mv pypy3.12-c pypy-c-pydrofoil-riscv && \
 	./pypy-c-pydrofoil-riscv ../../lib_pypy/pypy_tools/build_cffi_imports.py && \
 	cd -
 	ln -s pypy2/pypy/goal/pypy-c-pydrofoil-riscv pypy-c-pydrofoil-riscv
@@ -237,12 +237,12 @@ pypy-c-pydrofoil-riscv-package: ## Package PyPy with Pydrofoil RISC-V plugin
 	cd pypy2/pypy/goal && \
 	../../../pypy_binary/bin/python ../tool/release/package.py --override_pypy_c=pypy-c-pydrofoil-riscv --make-portable --archive-name=pypy-pydrofoil-scripting-experimental --targetdir=../../../
 
-pypy2/lib/pypy3.11/site-packages/pytest/__init__.py:
+pypy2/lib/pypy3.12/site-packages/pytest/__init__.py:
 	./pypy-c-pydrofoil-riscv -m ensurepip
 	./pypy-c-pydrofoil-riscv -m pip install pytest pdbpp
 
 .PHONY: plugin-riscv-tests
-plugin-riscv-tests: pypy2/lib/pypy3.11/site-packages/pytest/__init__.py ## Run the tests for the PyPy Pydrofoil RISC-V plugin
+plugin-riscv-tests: pypy2/lib/pypy3.12/site-packages/pytest/__init__.py ## Run the tests for the PyPy Pydrofoil RISC-V plugin
 	./pypy-c-pydrofoil-riscv -m pytest riscv/pypymodule/test/apptest_plugin.py
 	#./pypy-c-pydrofoil-riscv -m pytest riscv/plugin/
 
@@ -384,10 +384,6 @@ isla/isla-sail/plugin.cmxs: sail/_opam/bin/sail isla/isla-sail/Makefile ## build
 
 # x86 targets
 
-# These are not in 'make help' and the documentation on purpose: pydrofoil-x86
-# needs https://github.com/pypy/pypy/pull/5943 to work reliably. Until the pypy2
-# submodule contains that, use pydrofoil-x86-nojit.
-#
 # pydrofoil-x86-translated-test needs SeaBIOS (package seabios), use
 # X86_BINARY=pydrofoil-x86-nojit to test the version without a JIT.
 # regen-x86-ir-files takes about 10 minutes and needs Sail 0.20.3.

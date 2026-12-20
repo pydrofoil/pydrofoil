@@ -572,3 +572,22 @@ fn zinitializze_registers(zgsz32) {
     machine = d['Machine']()
     assert d['func_zmain'](machine, r_uint(0)) == 1
     assert d['func_zmain'](machine, r_uint(1)) == 1
+
+
+def test_exception_in_function_is_an_error(monkeypatch):
+    # used to be ignored on CI
+    s = """
+val zmain : (%bv1) ->  %bv1
+
+fn zmain(zx) {
+  return = zx `0 1:1-1:2;
+  end;
+}
+"""
+    def broken(*args):
+        raise ValueError("broken")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr("pydrofoil.ir.construct_ir", broken)
+    with pytest.raises(Exception) as info:
+        parse_and_make_code(s, "")
+    assert "couldn't generate code for 1 declarations" in str(info.value)

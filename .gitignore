@@ -22,6 +22,8 @@ perf.data
 perf.data.old
 callgrind.out*
 riscv/generated/
+riscvnew/generated/
+pydrofoil-riscvnew*
 arm/generated/
 arm/build/
 x86/generated/

@@ -231,6 +231,23 @@ class SSABuilder(object):
             graph.view()
         return graph
 
+    def _assigns_to_fields_of_return(self):
+        # newer Sail versions construct struct results in place, like this:
+        #     return.field1 = ...
+        #     return.field2 = ...
+        # there is no declaration for return, so it must be allocated
+        for block in self.blocks.itervalues():
+            for op in block:
+                if isinstance(op, parse.GeneralAssignment):
+                    op = op.lhs
+                if (
+                    isinstance(op, parse.StructElementAssignment)
+                    and isinstance(op.obj, parse.Var)
+                    and op.obj.name == "return"
+                ):
+                    return True
+        return False
+
     def _setup_variable_map(self, entry, pc):
         loopblock = False
         for prevpc in entry:
@@ -255,9 +272,15 @@ class SSABuilder(object):
                         arg = self.variable_map[var] = Argument(var, typ)
                         self.args.append(arg)
             if isinstance(self.functionast.resolved_type, types.Function):
-                self.variable_map["return"] = DefaultValue(
-                    self.functionast.resolved_type.restype
-                )
+                restype = self.functionast.resolved_type.restype
+                if isinstance(
+                    restype, types.Struct
+                ) and self._assigns_to_fields_of_return():
+                    self.variable_map["return"] = self._addop(
+                        Allocate(restype, None)
+                    )
+                else:
+                    self.variable_map["return"] = DefaultValue(restype)
             else:
                 self.variable_map["return"] = None
 
@@ -332,6 +355,22 @@ class SSABuilder(object):
     def _build_block(self, block, ssablock):
         for index, op in enumerate(block):
             if isinstance(op, parse.LocalVarDeclaration):
+                if op.value is not None and not isinstance(
+                    op.value, parse.OperationExpr
+                ):
+                    # initialization with a plain expression. newer Sail
+                    # versions use that for bitvector literals with > 64 bits:
+                    # they start with the topmost chunk and then use append_64
+                    # for the rest
+                    value = self._get_arg(op.value, op.name)
+                    if op.resolved_type != value.resolved_type:
+                        value = self._addop(
+                            Cast(
+                                value, op.resolved_type, op.sourcepos, op.name
+                            )
+                        )
+                    self.variable_map[op.name] = value
+                    continue
                 # weird special case for uint64c
                 if op.value is not None:
                     args = self._get_args(op.value.args)
@@ -357,8 +396,12 @@ class SSABuilder(object):
                 elif op.name == "$zinternal_vector_update":
                     ssaop = VectorUpdate(args, op.resolved_type, op.sourcepos)
                 else:
+                    name = op.name
+                    if name == "$zsail_assert":
+                        # newer isla-sail versions mark asserts as extern calls
+                        name = "zsail_assert"
                     ssaop = Operation(
-                        op.name,
+                        name,
                         args,
                         op.resolved_type,
                         op.sourcepos,
@@ -390,6 +433,7 @@ class SSABuilder(object):
                 lastfield = op.fields[-1]
                 firstfields = op.fields[:-1]
                 obj = self._get_arg(op.obj)
+                assert not isinstance(obj, DefaultValue)
                 typ = obj.resolved_type
                 for field in firstfields:
                     typ = typ.internalfieldtyps[field]
@@ -439,6 +483,7 @@ class SSABuilder(object):
                     lastfield = op.lhs.fields[-1]
                     firstfields = op.lhs.fields[:-1]
                     obj = self._get_arg(op.lhs.obj)
+                    assert not isinstance(obj, DefaultValue)
                     typ = obj.resolved_type
                     for field in firstfields:
                         typ = typ.internalfieldtyps[field]
@@ -1699,7 +1744,6 @@ def convert_sail_assert_to_exception(graph, codegen):
 
 
 def duplicate_end_blocks(graph, codegen):
-    assert not graph.has_loop
     # make sure that all end blocks have exactly one predecessor.
     # not used by default, but graph splitting needs it
     def should_duplicate(block):
@@ -2613,6 +2657,10 @@ class LocalOptimizer(BaseOptimizer):
 
             pdb.set_trace()
             return
+        if update_list.resolved_type.typ is not update_list_cast.resolved_type.typ:
+            # the cast makes a copy, so updating that inplace would be wrong.
+            # optimize_vector_update_o_i_o gets rid of this kind of cast
+            return
         # we read a list (from typically a register), update it, write it back.
         # that means we can do it inplace instead
         update_op.name = "@helper_vector_update_inplace_o_i_o"
@@ -2786,6 +2834,16 @@ class LocalOptimizer(BaseOptimizer):
         return self.newop(
             "@eq_bits_bv_bv",
             [arg0, arg1],
+            op.resolved_type,
+            op.sourcepos,
+            op.varname_hint,
+        )
+
+    def optimize_or_reduce(self, op):
+        arg0, typ = self._extract_smallfixedbitvector(self._args(op)[0])
+        return self.newop(
+            "@or_reduce_bv",
+            [arg0],
             op.resolved_type,
             op.sourcepos,
             op.varname_hint,
@@ -3142,6 +3200,16 @@ class LocalOptimizer(BaseOptimizer):
 
     def optimize_vector_subrange_o_i_i_unwrapped_res(self, op):
         arg0, arg1, arg2 = self._args(op)
+        if isinstance(arg0, Operation) and arg0.name == "@shiftr_o_i":
+            # don't compute the whole shift to get a few bits of the result
+            vec, shift = self._args(arg0)
+            return self.newop(
+                "@shiftr_subrange_o_i_i_i_unwrapped_res",
+                [vec, shift, arg1, arg2],
+                op.resolved_type,
+                op.sourcepos,
+                op.varname_hint,
+            )
         arg0, typ0 = self._extract_smallfixedbitvector(arg0)
         return self.newop(
             "@vector_subrange_fixed_bv_i_i",
@@ -3151,10 +3219,54 @@ class LocalOptimizer(BaseOptimizer):
             op.varname_hint,
         )
 
+    def optimize_shiftr_subrange_o_i_i_i_unwrapped_res(self, op):
+        arg0, shift, arg1, arg2 = self._args(op)
+        arg0, typ0 = self._extract_smallfixedbitvector(arg0)
+        shifted = self.newop(
+            "@shiftr_bv_i",
+            [arg0, MachineIntConstant(typ0.width), shift],
+            typ0,
+            op.sourcepos,
+        )
+        return self.newop(
+            "@vector_subrange_fixed_bv_i_i",
+            [shifted, arg1, arg2],
+            op.resolved_type,
+            op.sourcepos,
+            op.varname_hint,
+        )
+
+    def _extract_vector_with_other_element_type(self, arg):
+        """ arg is a vector of generic bitvectors. If it's really the result of
+        casting a vector of fixed-size bitvectors, return a vector with that
+        more precise element type, and the element type. That way we can cast
+        only a single element, instead of all of them. """
+        if not isinstance(arg, Cast):
+            raise NoMatchException
+        (vector,) = self._args(arg)
+        if not isinstance(vector.resolved_type, (types.Vec, types.FVec)):
+            raise NoMatchException
+        typ = vector.resolved_type.typ
+        if arg.resolved_type.typ is not types.GenericBitVector() or not (
+            isinstance(typ, types.FixedBitVector)
+        ):
+            raise NoMatchException
+        return self.newcast(vector, types.Vec(typ)), typ
+
     def optimize_vector_access_o_i(self, op):
         arg0, arg1 = self._args(op)
         if isinstance(arg0.resolved_type, types.Vec):
-            return
+            arg0, typ0 = self._extract_vector_with_other_element_type(arg0)
+            return self.newcast(
+                self.newop(
+                    "@vector_access_o_i",
+                    [arg0, arg1],
+                    typ0,
+                    op.sourcepos,
+                    op.varname_hint,
+                ),
+                op.resolved_type,
+            )
         arg0, typ0 = self._extract_smallfixedbitvector(arg0)
         arg1 = self._extract_machineint(arg1)
         return self.newop(
@@ -3291,9 +3403,14 @@ class LocalOptimizer(BaseOptimizer):
                     op.sourcepos,
                     op.varname_hint,
                 )
+        num_operations = len(self.newoperations)
         arg2, typ2 = self._extract_smallfixedbitvector(arg2)
         reswidth = self._extract_machineint(arg1).number + typ2.width
         if reswidth > 64:
+            # _extract_smallfixedbitvector might have added a cast, which is
+            # now unused. remove it again, otherwise it looks like there is
+            # always something left to optimize
+            del self.newoperations[num_operations:]
             return
         res = self.newcast(
             self.newop(
@@ -3846,6 +3963,20 @@ class LocalOptimizer(BaseOptimizer):
             return self.newop(
                 "@sub_o_i_wrapped_res",
                 [arg0, arg1],
+                op.resolved_type,
+                op.sourcepos,
+                op.varname_hint,
+            )
+        try:
+            bvarg0 = self._extract_unsigned_bv64(arg0)
+            bvarg1 = self._extract_unsigned_bv64(arg1)
+        except NoMatchException:
+            pass
+        else:
+            # avoids allocating a BigInteger if the highest bits are set
+            return self.newop(
+                "@sub_unsigned_bv64_unsigned_bv64_wrapped_res",
+                [bvarg0, bvarg1],
                 op.resolved_type,
                 op.sourcepos,
                 op.varname_hint,
@@ -4608,6 +4739,18 @@ class LocalOptimizer(BaseOptimizer):
 
     def optimize_vector_update_o_i_o(self, op):
         arg0, arg1, arg2 = self._args(op)
+        if isinstance(arg0.resolved_type, types.Vec):
+            arg0, typ0 = self._extract_vector_with_other_element_type(arg0)
+            return self.newcast(
+                self.newop(
+                    "@vector_update_o_i_o",
+                    [arg0, arg1, self.newcast(arg2, typ0)],
+                    arg0.resolved_type,
+                    op.sourcepos,
+                    op.varname_hint,
+                ),
+                op.resolved_type,
+            )
         if arg0.resolved_type is not types.GenericBitVector():
             return
         assert arg2.resolved_type is types.SmallFixedBitVector(1)
@@ -4922,6 +5065,36 @@ def remove_double_exception_check(graph, codegen):
                 return block, i
         return None, None
 
+    def can_throw(op):
+        if isinstance(op, Comment) or not op.can_have_side_effects:
+            return False
+        if isinstance(op, GlobalWrite):
+            return op.name == "have_exception"
+        if type(op) is Operation and builtin_is_pure(op.name, codegen):
+            return False
+        return True
+
+    def is_never_exceptional(checkblock, index):
+        # returns True if there can't be an exception at the operation index of
+        # checkblock, no matter on which path it was reached.
+        entrymap = graph.make_entrymap()
+        seen = {checkblock}
+        todo = [(checkblock, index)]
+        while todo:
+            block, end = todo.pop()
+            for op in block.operations[:end]:
+                if can_throw(op):
+                    return False
+            for prevblock in entrymap[block]:
+                if prevblock.operations and is_exception_check(prevblock, -1):
+                    if prevblock.next.truetarget is block:
+                        return False
+                    continue # this path starts with a successful check
+                if prevblock not in seen:
+                    seen.add(prevblock)
+                    todo.append((prevblock, len(prevblock.operations)))
+        return True
+
     exception_checks = []
     for block in graph.iterblocks():
         if not block.operations:
@@ -4942,8 +5115,13 @@ def remove_double_exception_check(graph, codegen):
         if not is_exceptional_return(exceptional_return):
             continue
         block.next.truetarget = exceptional_return
-        nextblock.next.booleanvalue = BooleanConstant.FALSE
-        remove_if_true_false(graph, codegen)
+        _remove_unreachable_phi_prevvalues(graph)
+        # the second check is still needed if another path leads to it on which
+        # something can throw
+        index = len(nextblock.operations) - 1
+        if is_never_exceptional(nextblock, index):
+            nextblock.next.booleanvalue = BooleanConstant.FALSE
+            remove_if_true_false(graph, codegen)
         remove_empty_blocks(graph, codegen)
         join_blocks(graph, codegen)
         remove_dead(graph, codegen)
@@ -4957,6 +5135,8 @@ def remove_double_exception_check(graph, codegen):
         if len(nextblock.operations) - 1 != index:
             continue
         if not isinstance(block.next.truetarget.next, Return):
+            continue
+        if not is_never_exceptional(nextblock, index):
             continue
         nextblock.next.booleanvalue = BooleanConstant.FALSE
         remove_if_true_false(graph, codegen)

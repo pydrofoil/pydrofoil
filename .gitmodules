@@ -13,3 +13,6 @@
 [submodule "sail-cheriot"]
 	path = sail-cheriot
 	url = https://github.com/CHERIoT-Platform/cheriot-sail
+[submodule "sail-x86"]
+	path = sail-x86
+	url = https://github.com/shina-lab/sail-x86

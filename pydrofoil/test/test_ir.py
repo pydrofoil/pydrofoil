@@ -191,6 +191,53 @@ i2 = block0.emit(Operation, '@not', [i1], Bool(), None, None)
 block0.next = Return(i2, None)
 graph = Graph('f', [za], block0)""")
 
+def test_or_reduce():
+    za = Argument('za', SmallFixedBitVector(8))
+    block0 = Block()
+    i1 = block0.emit(Cast, '$cast', [za], GenericBitVector(), '`5 120:4-120:8', 'zz411')
+    i2 = block0.emit(Operation, 'or_reduce', [i1], SmallFixedBitVector(1), '`5 120:4-120:8', 'zz410')
+    block0.next = Return(i2, None)
+    graph = Graph("f", [za], block0)
+    check_optimize(graph, """\
+za = Argument('za', SmallFixedBitVector(8))
+block0 = Block()
+i1 = block0.emit(Operation, '@or_reduce_bv', [za], SmallFixedBitVector(1), '`5 120:4-120:8', 'zz410')
+block0.next = Return(i1, None)
+graph = Graph('f', [za], block0)""")
+
+def test_subrange_of_shiftr():
+    za = Argument('za', GenericBitVector())
+    zi = Argument('zi', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@shiftr_o_i', [za, zi], GenericBitVector(), '`5', 'zz40')
+    i2 = block0.emit(Operation, '@vector_subrange_o_i_i_unwrapped_res', [i1, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+    block0.next = Return(i2, None)
+    graph = Graph("f", [za, zi], block0)
+    check_optimize(graph, """\
+za = Argument('za', GenericBitVector())
+zi = Argument('zi', MachineInt())
+block0 = Block()
+i2 = block0.emit(Operation, '@shiftr_subrange_o_i_i_i_unwrapped_res', [za, zi, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+block0.next = Return(i2, None)
+graph = Graph('f', [za, zi], block0)""")
+
+def test_subrange_of_shiftr_small():
+    za = Argument('za', SmallFixedBitVector(32))
+    zi = Argument('zi', MachineInt())
+    block0 = Block()
+    i0 = block0.emit(Cast, '$cast', [za], GenericBitVector(), '`5', 'zz40')
+    i1 = block0.emit(Operation, '@shiftr_subrange_o_i_i_i_unwrapped_res', [i0, zi, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+    block0.next = Return(i1, None)
+    graph = Graph("f", [za, zi], block0)
+    check_optimize(graph, """\
+za = Argument('za', SmallFixedBitVector(32))
+zi = Argument('zi', MachineInt())
+block0 = Block()
+i2 = block0.emit(Operation, '@shiftr_bv_i', [za, MachineIntConstant(32), zi], SmallFixedBitVector(32), '`5', None)
+i3 = block0.emit(Operation, '@vector_subrange_fixed_bv_i_i', [i2, MachineIntConstant(7), MachineIntConstant(0)], SmallFixedBitVector(8), '`5', 'zz41')
+block0.next = Return(i3, None)
+graph = Graph('f', [za, zi], block0)""")
+
 def test_int_and_back():
     block0 = Block()
     i1 = block0.emit(Operation, 'int64_to_int', [MachineIntConstant(15)], Int(), '`5 295:30-295:32', 'zz42')
@@ -4924,4 +4971,127 @@ def test_make_entrymap():
     for block in entrymap.keys():
         assert len(entrymap[block]) < 3
 
+def test_concat_too_wide_leaves_no_unused_cast():
+    # the anticipated cast of b makes the concat rule try to use a 64 bit
+    # version of b, but the result doesn't fit into 64 bits
+    a = Argument('a', SmallFixedBitVector(64))
+    b = Argument('b', GenericBitVector())
+    block = Block()
+    i1 = block.emit(Operation, '@bitvector_concat_bv_gbv_wrapped_res', [a, MachineIntConstant(64), b], GenericBitVector(), None, None)
+    i2 = block.emit(Cast, '$cast', [b], SmallFixedBitVector(64), None, None)
+    i3 = block.emit(Operation, 'g', [i1, i2], GenericBitVector(), None, None)
+    block.next = Return(i3, None)
+    graph = Graph('f', [a, b], block)
+    before = print_graph_construction(graph)
+    assert not localopt(graph, fakecodegen)
+    assert print_graph_construction(graph) == before
 
+def test_vector_access_avoid_casting_all_elements():
+    index = Argument('index', Int())
+    block = Block()
+    i1 = block.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+    i2 = block.emit(Cast, '$cast', [i1], Vec(GenericBitVector()), None, None)
+    i3 = block.emit(Operation, '@vector_access_o_i', [i2, index], GenericBitVector(), None, None)
+    block.next = Return(i3, None)
+    graph = Graph('f', [index], block)
+    check_optimize(graph, '''
+index = Argument('index', Int())
+block0 = Block()
+i1 = block0.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+i2 = block0.emit(Cast, '$cast', [i1], Vec(SmallFixedBitVector(64)), None, None)
+i3 = block0.emit(Operation, '@vector_access_o_i', [i2, index], SmallFixedBitVector(64), None, None)
+i4 = block0.emit(Cast, '$cast', [i3], GenericBitVector(), None, None)
+block0.next = Return(i4, None)
+graph = Graph('f', [index], block0)
+''')
+
+def test_vector_update_inplace_generic_element():
+    index = Argument('index', MachineInt())
+    value = Argument('value', GenericBitVector())
+    block = Block()
+    i1 = block.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+    i2 = block.emit(Cast, '$cast', [i1], Vec(GenericBitVector()), None, None)
+    i3 = block.emit(Operation, '@vector_update_o_i_o', [i2, index, value], Vec(GenericBitVector()), None, None)
+    i4 = block.emit(Cast, '$cast', [i3], FVec(16, SmallFixedBitVector(64)), None, None)
+    block.emit(GlobalWrite, 'zGPR', [i4], FVec(16, SmallFixedBitVector(64)), None, None)
+    block.next = Return(UnitConstant.UNIT, None)
+    graph = Graph('f', [index, value], block)
+    check_optimize(graph, '''
+index = Argument('index', MachineInt())
+value = Argument('value', GenericBitVector())
+block0 = Block()
+i2 = block0.emit(GlobalRead, 'zGPR', [], FVec(16, SmallFixedBitVector(64)), None, None)
+i3 = block0.emit(Cast, '$cast', [i2], Vec(SmallFixedBitVector(64)), None, None)
+i4 = block0.emit(Cast, '$cast', [value], SmallFixedBitVector(64), None, None)
+i5 = block0.emit(Operation, '@helper_vector_update_inplace_o_i_o', [i3, index, i4], Unit(), None, None)
+block0.next = Return(UnitConstant.UNIT, None)
+graph = Graph('f', [index, value], block0)
+''')
+
+
+def test_sub_int_unsigned_bv64():
+    # this is (part of) the check in the fetch function of x86
+    a = Argument('a', SmallFixedBitVector(64))
+    b = Argument('b', SmallFixedBitVector(64))
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [a, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [b, MachineIntConstant(64)], Int(), None, None)
+    i3 = block0.emit(Operation, 'sub_int', [i1, i2], Int(), None, None)
+    block0.next = Return(i3, None)
+    graph = Graph('f', [a, b], block0)
+    check_optimize(graph, """\
+a = Argument('a', SmallFixedBitVector(64))
+b = Argument('b', SmallFixedBitVector(64))
+block0 = Block()
+i2 = block0.emit(Operation, '@sub_unsigned_bv64_unsigned_bv64_wrapped_res', [a, b], Int(), None, None)
+block0.next = Return(i2, None)
+graph = Graph('f', [a, b], block0)""")
+
+
+def _graph_exception_checks(with_write):
+    # what is left of the following after inlining write_ref, the check after
+    # write is gone because both cases return ()
+    # write_ref() = { translate(); write() }
+    # f() = { write_ref(); increment() }
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    block4 = Block()
+    block5 = Block()
+    block0.emit(Operation, 'translate', [], Unit(), None, None)
+    i1 = block0.emit(GlobalRead, 'have_exception', [], Bool(), None, None)
+    block0.next = ConditionalGoto(i1, block1, block2)
+    block1.next = Goto(block3)
+    if with_write:
+        block2.emit(Operation, 'write', [], Unit(), None, None)
+    block2.next = Goto(block3)
+    i2 = block3.emit(GlobalRead, 'have_exception', [], Bool(), None, None)
+    block3.next = ConditionalGoto(i2, block4, block5)
+    block4.next = Return(DefaultValue(Unit()), None)
+    block5.emit(Operation, 'increment', [], Unit(), None, None)
+    block5.next = Return(UnitConstant.UNIT, None)
+    return Graph('f', [], block0)
+
+
+def _count_exception_checks(graph):
+    return len([op for block in graph.iterblocks() for op in block.operations
+                if isinstance(op, GlobalRead) and op.name == 'have_exception'])
+
+
+def test_exception_check_after_call_is_kept():
+    graph = _graph_exception_checks(with_write=True)
+    remove_double_exception_check(graph, fakecodegen)
+    graph.check()
+    assert _count_exception_checks(graph) == 2
+    # increment is only reached if the write didn't throw
+    checkblock, = [block for block in graph.iterblocks()
+                   if any(op.name == 'write' for op in block.operations if type(op) is Operation)]
+    assert checkblock.next.booleanvalue is checkblock.operations[-1]
+
+
+def test_exception_check_without_call_is_removed():
+    graph = _graph_exception_checks(with_write=False)
+    remove_double_exception_check(graph, fakecodegen)
+    graph.check()
+    assert _count_exception_checks(graph) == 1

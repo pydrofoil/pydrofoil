@@ -90,6 +90,10 @@ class Codegen(specialize.FixpointSpecializer):
             "supportcode.vector_subrange_o_i_i_unwrapped_res",
         )
         self.add_global(
+            "@shiftr_subrange_o_i_i_i_unwrapped_res",
+            "supportcode.shiftr_subrange_o_i_i_i_unwrapped_res",
+        )
+        self.add_global(
             "@vector_slice_o_i_i_unwrapped_res",
             "supportcode.vector_slice_o_i_i_unwrapped_res",
         )
@@ -100,6 +104,7 @@ class Codegen(specialize.FixpointSpecializer):
         self.add_global("@eq_bits", "supportcode.eq_bits")
         self.add_global("@eq_bits_bv_bv", "supportcode.eq_bits_bv_bv")
         self.add_global("@neq_bits_bv_bv", "supportcode.neq_bits_bv_bv")
+        self.add_global("@or_reduce_bv", "supportcode.or_reduce_bv")
         self.add_global("@eq_int_o_i", "supportcode.eq_int_o_i")
         self.add_global("@eq_int_i_i", "supportcode.eq_int_i_i")
         self.add_global(
@@ -112,6 +117,10 @@ class Codegen(specialize.FixpointSpecializer):
         self.add_global(
             "@add_unsigned_bv64_unsigned_bv64_wrapped_res",
             "supportcode.add_unsigned_bv64_unsigned_bv64_wrapped_res",
+        )
+        self.add_global(
+            "@sub_unsigned_bv64_unsigned_bv64_wrapped_res",
+            "supportcode.sub_unsigned_bv64_unsigned_bv64_wrapped_res",
         )
         self.add_global(
             "@lteq_add4_unsigned_bv64", "supportcode.lteq_add4_unsigned_bv64"
@@ -959,6 +968,9 @@ class __extend__(parse.Union):
                     % (self.pyname, pyname, demangle(name), pyname)
                 )
 
+            if uniontyp.is_bitvector_option():
+                self.make_packed_option(codegen, uniontyp)
+
         if self.name == "zexception":
             codegen.add_global(
                 "current_exception",
@@ -967,6 +979,32 @@ class __extend__(parse.Union):
                 self,
                 "machine.current_exception",
             )
+
+    def make_packed_option(self, codegen, uniontyp):
+        index = uniontyp.typs.index(types.Unit())
+        none_pyname = self.pynames[index]
+        some_pyname = self.pynames[1 - index]
+        for pyname, value in [
+            (none_pyname, "(-1, r_uint(0), None)"),
+            (some_pyname, "self.a.pack()"),
+        ]:
+            with codegen.emit_indent("def pack_option(self):"):
+                codegen.emit("return %s" % value)
+            codegen.emit("%s.pack_option = pack_option" % (pyname,))
+        # never called, the base class is only used for the uninitialized value
+        with codegen.emit_indent("def pack_option(self):"):
+            codegen.emit("return (-1, r_uint(0), None)")
+        codegen.emit("%s.pack_option = pack_option" % (self.pyname,))
+        codegen.emit("@objectmodel.always_inline")
+        with codegen.emit_indent("def unpack_option(width, val, data):"):
+            codegen.emit("if width < 0: return %s.singleton" % (none_pyname,))
+            codegen.emit(
+                "return %s(bitvector.BitVector.unpack(width, val, data))"
+                % (some_pyname,)
+            )
+        codegen.emit(
+            "%s.unpack_option = staticmethod(unpack_option)" % (self.pyname,)
+        )
 
     def make_init(self, codegen, rtyp, typ, pyname):
         if type(rtyp) is types.Enum:
@@ -1334,6 +1372,8 @@ class __extend__(parse.Register):
         self.pyname = "_reg_%s" % (self.name,)
         typ = self.typ.resolve_type(codegen)
         read_pyname = write_pyname = "machine.%s" % self.pyname
+        default = "Machine.%s = %s" % (self.pyname, typ.uninitialized_value)
+        is_packed = False
         if self.name in codegen.promoted_registers:
             read_pyname = "jit.promote(%s)" % write_pyname
         elif isinstance(typ, types.Struct):
@@ -1342,20 +1382,52 @@ class __extend__(parse.Register):
             write_pyname = "%s.update_with(machine, %%s)" % (
                 register_ref_name,
             )
+        elif isinstance(typ, types.Union) and typ.is_bitvector_option():
+            # don't allocate an object for the option and one for the bitvector
+            names = "machine.%s_width, machine.%s_val, machine.%s_data" % (
+                (self.pyname,) * 3
+            )
+            read_pyname = "%s.unpack_option(%s)" % (
+                codegen.namedtypes[typ.name].pyname,
+                names,
+            )
+            write_pyname = "(%s) = %%s.pack_option()" % (names,)
+            # no default for self.pyname, code that still uses it should fail
+            default = "%s = -1, r_uint(0), None" % (
+                names.replace("machine.", "Machine."),
+            )
+            is_packed = True
         else:
             read_pyname = typ.packed_field_read(read_pyname)
             write_pyname = typ.packed_field_write(
                 write_pyname, "%s"
             )  # bit too much string processing magic
+            # if the type is packed, this sets the fields, not self.pyname
+            default = typ.packed_field_write(
+                "Machine.%s" % self.pyname, typ.uninitialized_value
+            )
+            is_packed = typ.packed_field_size is not None
         codegen.all_registers[self.name] = self
         codegen.add_global(self.name, read_pyname, typ, self, write_pyname)
         with codegen.emit_code_type("declarations"):
+            codegen.emit(default)
+            # functions to access the register from the outside, they hide how it
+            # is stored
+            read = write = "machine.%s" % self.pyname
+            if is_packed:
+                read, write = read_pyname, write_pyname
+            if "%s" not in write:
+                write += " = %s"
+            with codegen.emit_indent("def read%s(machine):" % self.pyname):
+                codegen.emit("return %s" % read)
+            with codegen.emit_indent(
+                "def write%s(machine, value):" % self.pyname
+            ):
+                codegen.emit(write % "value")
             codegen.emit(
-                "Machine.%s = %s" % (self.pyname, typ.uninitialized_value)
-            )
-            codegen.emit(
-                "Machine._all_register_names.append((%r, %r, %s, %s, %r))"
+                "Machine._all_register_names.append((read%s, write%s, %r, %s, %s, %r))"
                 % (
+                    self.pyname,
                     self.pyname,
                     demangle(self.name),
                     typ.convert_to_pypy,
@@ -1457,7 +1529,9 @@ class __extend__(parse.Function):
         inlinable = should_inline(graph, codegen.should_inline)
         if inlinable:
             codegen.inlinable_functions[self.name] = graph
-        elif not graph.has_loop and graph.has_more_than_n_blocks(150):
+        elif graph.has_more_than_n_blocks(150) and not (
+            graph.has_loop and usefully_specializable(graph)
+        ):
             codegen.print_debug_msg("splitting", self.name)
             functyp = codegen.globalnames[self.name].typ
             for graph2, graph2typ in split_completely(

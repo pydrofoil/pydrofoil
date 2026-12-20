@@ -292,6 +292,17 @@ def eq_bits_bv_bv(machine, bva, bvb):
 
 
 @purefunction
+def or_reduce(machine, gbv):
+    """ 1 if any bit is set, 0 otherwise. doesn't need a branch """
+    return r_uint(int(gbv.is_nonzero()))
+
+
+@purefunction
+def or_reduce_bv(machine, bv):
+    return r_uint(int(bv != r_uint(0)))
+
+
+@purefunction
 def neq_bits(machine, gvba, gvbb):
     return not gvba.eq(gvbb)
 
@@ -494,10 +505,8 @@ def vector_access_bv_i(machine, bv, index):
 @purefunction
 def zupdate_fbits(machine, fb, index, element):
     assert 0 <= index < 64
-    if element:
-        return fb | (r_uint(1) << index)
-    else:
-        return fb & ~(r_uint(1) << index)
+    # element is 0 or 1. don't branch on it, the JIT would turn that into a guard
+    return (fb & ~(r_uint(1) << index)) | (element << index)
 
 
 @unwrap("o i i o")
@@ -527,6 +536,14 @@ def vector_subrange(machine, bv, n, m):
 @objectmodel.specialize.argtype(1)
 def vector_subrange_o_i_i_unwrapped_res(machine, bv, n, m):
     return bv.subrange_unwrapped_res(n, m)
+
+
+@objectmodel.always_inline
+@purefunction
+@objectmodel.specialize.argtype(1)
+def shiftr_subrange_o_i_i_i_unwrapped_res(machine, bv, shift, n, m):
+    """ (bv >> shift)[n .. m], without computing the whole shift. """
+    return bv.rshift_subrange_unwrapped_res(shift, n, m)
 
 
 @unwrap("o i i")
@@ -811,6 +828,13 @@ def add_o_i_wrapped_res(machine, a, b):
 
 
 @purefunction
+def sub_unsigned_bv64_unsigned_bv64_wrapped_res(machine, a, b):
+    if a >= b:
+        return Integer.from_ruint(a - b)
+    return Integer.from_ruint(b - a).neg()
+
+
+@purefunction
 def add_unsigned_bv64_unsigned_bv64_wrapped_res(machine, a, b):
     res = a + b
     if res < a:
@@ -1064,13 +1088,14 @@ def undefined_int(machine, _):
     return Integer.fromint(0)
 
 
+def undefined_range(machine, low, high):
+    return low
+
+
 @unwrap("i")
 @purefunction
 def pow2(machine, x):
-    assert x >= 0
-    if x < 63:
-        return Integer.fromint(1 << x)
-    return Integer.from_bigint(ONERBIGINT.lshift(x))
+    return Integer.pow2(x)
 
 
 @purefunction

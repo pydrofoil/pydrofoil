@@ -1,12 +1,15 @@
 from collections import defaultdict
 from typing import TYPE_CHECKING
 from pydrofoil.ir import (
+    Cast,
     FieldWrite,
     GlobalRead,
     Graph,
     GlobalWrite,
     Operation,
     FieldAccess,
+    Phi,
+    VectorInit,
 )
 from pydrofoil.types import Struct
 
@@ -160,6 +163,29 @@ class _EffectComputationState(object):
         return effect_info
 
 
+def _registers_of_list(value):
+    # type: (Value) -> set[str]
+    """ Return the names of the registers that the list value can come from. """
+    result = set()
+    seen = set()
+    todo = [value]
+    while todo:
+        value = todo.pop()
+        if value in seen:
+            continue
+        seen.add(value)
+        if isinstance(value, GlobalRead):
+            result.add(value.name)
+        elif isinstance(value, Cast):
+            todo.append(value.args[0])
+        elif isinstance(value, Phi):
+            todo.extend(value.prevvalues)
+        else:
+            # a new list, not a register
+            assert isinstance(value, VectorInit), value
+    return result
+
+
 def local_effects(graph):
     # type: (Graph) -> EffectInfo
     result = EffectInfo()
@@ -179,6 +205,10 @@ def local_effects(graph):
                 )
             elif isinstance(op, Operation) and op.name[0] in ("@", "$"):
                 result = result.add_called_builtin(op.name)
+                if op.name == "@helper_vector_update_inplace_o_i_o":
+                    # _optimize_GlobalWrite has removed the GlobalWrite
+                    for name in _registers_of_list(op.args[0]):
+                        result = result.add_register_write(name)
 
     return result
 

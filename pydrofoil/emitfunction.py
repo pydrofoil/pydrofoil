@@ -95,6 +95,13 @@ class CodeEmitter(object):
         return varname
 
     def _can_print_op_anywhere(self, op):
+        if any(
+            isinstance(arg.resolved_type, (types.Vec, types.FVec))
+            for arg in op.getargs()
+        ):
+            # the operation reads from a list. lists in registers are updated
+            # in place, so the read must not be moved after such an update
+            return False
         if isinstance(op, ir.Cast):
             return True
         if isinstance(op, ir.RefOf):

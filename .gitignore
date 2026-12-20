@@ -23,7 +23,11 @@ perf.data.old
 callgrind.out*
 riscv/generated/
 arm/generated/
+x86/generated/
 cheriot/generated/
 pydrofoil/test/nand2tetris/generated/
 sail/_opam/
 cheriot/cheriot_model_rv32.ir
+x86/z3_cache
+pydrofoil-x86*
+x86/platform/*.o

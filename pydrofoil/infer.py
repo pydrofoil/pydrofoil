@@ -113,6 +113,9 @@ class TypeAttachingVisitor(parse.Visitor):
     def visit_LocalVarDeclaration(self, ast):
         typ = self.visit(ast.typ)
         ast.resolved_type = typ
+        if ast.value is not None and not isinstance(ast.value, parse.OperationExpr):
+            # OperationExpr (UINT64_C) gets its type in the parser already
+            self.visit(ast.value)
         self.context.add_local_name(ast.name, typ)
 
     def visit_Assignment(self, ast):

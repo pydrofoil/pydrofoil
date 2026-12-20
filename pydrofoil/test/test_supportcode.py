@@ -1385,6 +1385,51 @@ def test_hypothesis_count_leading_zeros(bv):
     assert res == len(as_str) - len(as_str_no_zeros)
 
 
+@given(strategies.data())
+def test_hypothesis_shiftr_subrange(data):
+    size = data.draw(strategies.sampled_from([8, 64, 65, 100, 128, 256, 512]))
+    value = data.draw(strategies.integers(0, 2**size - 1))
+    m = data.draw(strategies.integers(0, size - 1))
+    n = data.draw(strategies.integers(m, min(m + 63, size - 1)))
+    shift = data.draw(strategies.integers(0, size + 70))
+    bvs = [bitvector.from_bigint(size, rbigint.fromlong(value))]
+    if size > 64:
+        bvs.append(bitvector.SparseBitVector(size, r_uint(value & (2**64 - 1))))
+    for v in bvs:
+        expected = (v.tolong() >> shift >> m) & (2 ** (n - m + 1) - 1)
+        res = supportcode.shiftr_subrange_o_i_i_i_unwrapped_res(
+            machine, v, shift, n, m)
+        assert res == expected
+        assert v.rshift(shift).subrange_unwrapped_res(n, m) == expected
+
+
+def test_or_reduce():
+    def model(bv):
+        # how it's defined in sail-x86
+        x = bv.zero_extend(512)
+        for i in [1, 2, 4, 8, 16, 32, 64, 128, 256]:
+            x = x.or_(x.rshift(i))
+        return x.read_bit(0)
+
+    for size in [1, 8, 63, 64, 65, 100, 128, 129, 512]:
+        values = [0, 1, 2**size - 1] + [1 << i for i in range(size)]
+        for value in values:
+            for c in [gbv, bv]:
+                if c is bv and size > 64:
+                    continue
+                if c is gbv and size <= 64:
+                    continue
+                v = c(size, value)
+                res = supportcode.or_reduce(machine, v)
+                assert isinstance(res, r_uint)
+                assert res == (value != 0) == model(v)
+                if size <= 64:
+                    assert supportcode.or_reduce_bv(machine, r_uint(value)) == res
+            if 64 < size and value < 2**64:
+                v = bitvector.SparseBitVector(size, r_uint(value))
+                assert supportcode.or_reduce(machine, v) == (value != 0)
+
+
 def test_count_trailing_zeros():
     for c1 in gbv, bv:
         res = c1(4, 0x0).count_trailing_zeros()
@@ -2630,3 +2675,61 @@ def test_efficient_append64(monkeypatch):
     v1 = GenericBitVector(128, [r_uint(0), r_uint(0xA9E3)])
     res = v1.append_64(r_uint(0x04FB))
     assert res.data == [r_uint(0x04FB), r_uint(0), r_uint(0xA9E3)]
+
+
+@given(
+    strategies.integers(0, 2**64 - 1),
+    strategies.integers(0, 63),
+    strategies.integers(0, 1),
+)
+def test_update_fbits(value, index, element):
+    res = supportcode.zupdate_fbits("dummy", r_uint(value), index, r_uint(element))
+    assert isinstance(res, r_uint)
+    for i in range(64):
+        expected = element if i == index else (value >> i) & 1
+        assert (int(res) >> i) & 1 == expected
+
+
+def test_check_size_and_return():
+    bv = bitvector.from_ruint(128, r_uint(5))
+    assert bv.check_size_and_return(128) is bv
+    with pytest.raises(ValueError):
+        bv.check_size_and_return(256)
+    # the result of a function that raised a Sail exception
+    res = bitvector.UNITIALIZED_BV.check_size_and_return(128)
+    assert res.size() == 128
+
+
+ruint64s = strategies.integers(0, 2 ** 64 - 1)
+
+
+@given(ruint64s, ruint64s)
+@example(0, 2 ** 63)
+@example(0, 2 ** 64 - 1)
+@example(2 ** 64 - 1, 0)
+@example(2 ** 64 - 1, 2 ** 64 - 2)
+@example(2 ** 63, 2 ** 63)
+def test_sub_unsigned_bv64_unsigned_bv64(a, b):
+    res = supportcode.sub_unsigned_bv64_unsigned_bv64_wrapped_res(
+        None, r_uint(a), r_uint(b))
+    assert res.tolong() == a - b
+    assert res.eq(bitvector.Integer.fromlong(a - b))
+
+
+@given(
+    strategies.integers(-2 ** 200, 2 ** 200),
+    strategies.integers(65, 300),
+    strategies.integers(0, 150),
+)
+@example(-2 ** 64, 128, 0)
+@example(-2 ** 128, 128, 0)
+@example(-2 ** 128, 256, 0)
+@example(-2 ** 63 - 1, 65, 0)
+@example(-(2 ** 64 - 1), 128, 0)
+@example(-2 ** 100, 128, 90)
+def test_big_integer_slice(value, length, start):
+    from rpython.rlib.rbigint import rbigint
+    i = bitvector.Integer.from_bigint(rbigint.fromlong(value))
+    res = i.slice(length, start)
+    assert res.size() == length
+    assert res.tolong() == (value >> start) % 2 ** length

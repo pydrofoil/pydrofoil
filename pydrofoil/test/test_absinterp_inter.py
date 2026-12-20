@@ -593,3 +593,67 @@ def test_method():
         graphs["execute_first"], types.Int()
     )
     assert loc.bound == Range(28, 47)
+
+
+def _get_example_methods():
+    # two implementations m_a and m_b of a method m, called by c. m_a is
+    # inlinable and is the only function that calls f with the argument 1
+    u = types.Union("U", ("A", "B"), (types.Int(), types.Int()))
+
+    def make_method(name, const):
+        arg = ir.Argument("u", u)
+        x = ir.Argument("x", types.Int())
+        block = ir.Block()
+        block.emit(ir.Operation, "f", [ir.IntConstant(const)], types.Int())
+        block.next = ir.Return(ir.IntConstant(const))
+        return ir.Graph(name, [arg, x], block)
+
+    x = ir.Argument("x", types.Int())
+    block = ir.Block()
+    block.next = ir.Return(x)
+    graph_f = ir.Graph("f", [x], block)
+
+    arg = ir.Argument("u", u)
+    block = ir.Block()
+    block.emit(ir.Operation, "f", [ir.IntConstant(7)], types.Int())
+    res = block.emit(ir.Operation, "m", [arg, ir.IntConstant(3)], types.Int())
+    block.next = ir.Return(res)
+    graph_c = ir.Graph("c", [arg], block)
+
+    methods = {"A": make_method("m_a", 1), "B": make_method("m_b", 20)}
+    graphs = {"f": graph_f, "c": graph_c, "m_a": methods["A"], "m_b": methods["B"]}
+    codegen = MockCodegen(graphs)
+    codegen.method_graphs_by_name = {"m": methods}
+    return codegen, graphs, methods
+
+
+def test_inlinable_method_is_analyzed():
+    codegen, graphs, methods = _get_example_methods()
+    codegen.inlinable_functions = {"m_a": methods["A"]}
+    locmanager = compute_all_ranges(codegen)
+    f = graphs["f"]
+    assert locmanager.get_location_for_argument(f, f.args[0]).bound == Range(1, 20)
+
+
+def test_all_methods_are_considered():
+    codegen, graphs, methods = _get_example_methods()
+    locmanager = compute_all_ranges(codegen)
+    for graph in methods.values():
+        loc = locmanager.get_location_for_argument(graph, graph.args[1])
+        assert loc.bound == Range(3, 3)
+    loc = locmanager.get_location_for_result(graphs["c"], types.Int())
+    assert loc.bound == Range(1, 20)
+
+
+def test_called_inlinable_function_is_analyzed():
+    # c2 is inlinable, but if the call to it wasn't inlined it counts
+    graphs = _get_graphs_interprocedural_range()
+    codegen = MockCodegen(graphs)
+    codegen.inlinable_functions = {"c2": graphs["c2"]}
+    loc = compute_all_ranges(codegen).get_location_for_result(
+        graphs["f"], types.Int())
+    assert loc.bound == Range(6, 11)
+    graphs["c1"].startblock.emit(ir.Operation, "c2", [], types.Unit())
+    loc = compute_all_ranges(codegen).get_location_for_result(
+        graphs["f"], types.Int())
+    assert loc.bound == Range(6, 16)

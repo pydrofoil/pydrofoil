@@ -1292,11 +1292,36 @@ def apply_interprocedural_optimizations(codegen):
         ir.light_simplify(graph, codegen)
 
 
+def _find_graphs_to_analyze(codegen):
+    # type: (makecode.Codegen) -> set[ir.Graph]
+    """Find all the graphs that can still be called at runtime. Inlinable
+    functions don't count, unless something still calls them: methods are called
+    dynamically, and calls in huge functions or to functions with loops aren't
+    inlined."""
+    inlinable = set(codegen.inlinable_functions.values())
+    result = set(codegen.all_graph_by_name.values()) - inlinable
+    for method_graphs in codegen.method_graphs_by_name.values():
+        result.update(method_graphs.values())
+    for name in codegen.program_entrypoints or []:
+        if name in codegen.all_graph_by_name:
+            result.add(codegen.all_graph_by_name[name])
+    todo = list(result)
+    while todo:
+        graph = todo.pop()
+        for block in graph.iterblocks():
+            for op in block.operations:
+                if not isinstance(op, ir.Operation):
+                    continue
+                callee = codegen.all_graph_by_name.get(op.name)
+                if callee is not None and callee not in result:
+                    result.add(callee)
+                    todo.append(callee)
+    return result
+
+
 def compute_all_ranges(codegen):
     # type: (makecode.Codegen) -> LocationManager
-    todo_set = set(codegen.all_graph_by_name.values()) - set(
-        codegen.inlinable_functions.values()
-    )
+    todo_set = _find_graphs_to_analyze(codegen)
     location_manager = LocationManager()
     # Initialize ranges with all functions
     for graph in todo_set:
@@ -1567,8 +1592,9 @@ class InterproceduralAbstractInterpreter(AbstractInterpreter):
             return super(
                 InterproceduralAbstractInterpreter, self
             ).analyze_Operation(op)
+        arg_bounds = self._argbounds(op)
+        result_bounds = []
         for func_graph in func_graphs:
-            arg_bounds = self._argbounds(op)
             # write argument bounds
             for func_arg, bound in zip(func_graph.args, arg_bounds):
                 if func_arg.resolved_type not in RELEVANT_TYPES:
@@ -1580,12 +1606,15 @@ class InterproceduralAbstractInterpreter(AbstractInterpreter):
                 )
                 arg_location.write(bound, self.graph, op)
             if op.resolved_type not in RELEVANT_TYPES:
-                return None
+                continue
             # read result bounds
             result_location = self._location_manager.get_location_for_result(
                 func_graph, op.resolved_type
             )
-            return result_location.read(self.graph)
+            result_bounds.append(result_location.read(self.graph))
+        if not result_bounds:
+            return None
+        return Range.union_many(result_bounds)
 
     def analyze_FieldAccess(self, op):
         if op.resolved_type not in RELEVANT_TYPES:

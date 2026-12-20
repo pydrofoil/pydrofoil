@@ -1,9 +1,14 @@
+from rpython.rlib.rarithmetic import r_uint
 import pytest
 from pydrofoil.makecode import *
 
 from rpython.rlib import rarithmetic
+from rpython.rlib.rbigint import rbigint
 
 import os
+import py
+
+from pydrofoil import bitvector
 
 thisdir = os.path.dirname(__file__)
 cir = os.path.join(thisdir, "nand2tetris/generated/nand2tetris.jib")
@@ -296,6 +301,83 @@ files "../../test/c/real.sail"                      ''', support_code)
     out, err = capsys.readouterr()
 
 
+def test_packed_registers():
+    s = """
+union zoptionzIbzK {
+  zNonezIbzK: %unit,
+  zSomezIbzK: %bv
+}
+
+register zgeneric : %bv
+
+register zbig : %bv128
+
+register zint : %i
+
+register zpromoted : %i
+
+register zsmall : %bv16
+
+register zopt : %union zoptionzIbzK
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0;
+  end;
+}
+
+files "x.sail"
+
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code, {"zpromoted"})
+    d = {}
+    exec(py.code.Source(res).compile(), d)
+    Machine = d["Machine"]
+    # the defaults are in the fields that are really used, the plain name doesn't
+    # exist, to make code that uses it by accident fail
+    for name, fields in [
+        ("zgeneric", ["width", "val", "data"]),
+        ("zbig", ["val", "data"]),
+        ("zint", ["val_or_sign", "data"]),
+        ("zopt", ["width", "val", "data"]),
+    ]:
+        assert not hasattr(Machine, "_reg_" + name)
+        for field in fields:
+            assert hasattr(Machine, "_reg_%s_%s" % (name, field))
+    # these aren't packed
+    assert hasattr(Machine, "_reg_zsmall")
+    assert hasattr(Machine, "_reg_zpromoted")
+
+    machine = Machine()
+    access = {info[2]: info[:2] for info in Machine._all_register_names}
+    for read, write in access.values():
+        read(machine) # the default can be read
+    some = d["Union_zoptionzIbzK_zSomezIbzK"]
+    none = d["Union_zoptionzIbzK_zNonezIbzK"]
+    assert none.check_variant(access["opt"][0](machine))
+
+    bv = lambda size, value: bitvector.from_bigint(size, rbigint.fromlong(value))
+    for name, value in [
+        ("generic", bv(16, 12)),
+        ("generic", bv(100, 2 ** 99)),
+        ("big", bv(128, 2 ** 127 + 1)),
+        ("int", bitvector.Integer.fromint(-5)),
+        ("int", bitvector.Integer.fromlong(-2 ** 100)),
+        ("promoted", bitvector.Integer.fromint(7)),
+    ]:
+        read, write = access[name]
+        write(machine, value)
+        assert read(machine).eq(value)
+    assert not hasattr(machine, "_reg_zbig")
+    assert machine._reg_zbig_val is not None
+    read, write = access["opt"]
+    write(machine, some(bv(32, 17)))
+    assert machine._reg_zopt_width == 32
+    assert some.convert(read(machine)).eq(bv(32, 17))
+
+
 def test_register_init():
     s = """
 val zz5i64zDzKz5i = "%i64->%i" : (%i64) ->  %i
@@ -339,3 +421,80 @@ files "x.sail"
     support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
     res = parse_and_make_code(s, support_code)
     assert "machine._reg_zPC = r_uint(0xcafeL)" in res
+
+
+def test_new_sail_wide_literal_and_assert():
+    # newer Sail versions initialize > 64 bit literals with an expression
+    # instead of UINT64_C, and mark asserts as extern calls
+    s = """
+val zappend_64 = "append_64" : (%bv, %bv64) ->  %bv
+
+val zeq_bits = "eq_bits" : (%bv, %bv) ->  %bool
+
+val zmain : (%bv80) ->  %bv80
+
+fn zmain(zx) {
+  zz40 : %bv = 0xFFFF `0 1:1-1:2;
+  zz40 = zappend_64(zz40, 0xC000000000000000) `0 1:1-1:2;
+  zz41 : %bv `0 2:1-2:2;
+  zz41 = zx `0 2:1-2:2;
+  zz42 : %bool `0 2:1-2:2;
+  zz42 = zeq_bits(zz41, zz40) `0 2:1-2:2;
+  zz43 : %unit `0 2:1-2:2;
+  zz43 = $zsail_assert(zz42, "wrong value") `0 2:1-2:2;
+  return = zz40 `0 3:1-3:2;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    d = {}
+    res = py.code.Source(res)
+    exec res.compile() in d
+    machine = d['Machine']()
+    value = 0xffffc000000000000000
+    arg = bitvector.from_bigint(80, rbigint.fromlong(value))
+    assert d['func_zmain'](machine, arg).tobigint().tolong() == value
+    wrong = bitvector.from_bigint(80, rbigint.fromlong(value + 1))
+    with pytest.raises(supportcode.SailError):
+        d['func_zmain'](machine, wrong)
+
+
+def test_new_sail_struct_result_constructed_in_place():
+    s = """
+struct ztup {
+  ztup0: %bv64,
+  ztup1: %bv16
+}
+
+val zmain : (%bv64, %bv16) ->  %struct ztup
+
+fn zmain(zx, zy) {
+  return.ztup0 = zx `0 1:1-1:2;
+  return.ztup1 = zy `0 1:1-1:2;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    d = {}
+    res = py.code.Source(res)
+    exec res.compile() in d
+    machine = d['Machine']()
+    res = d['func_zmain'](machine, r_uint(0x1234), r_uint(0x42))
+    assert res.ztup0 == 0x1234
+    assert res.ztup1 == 0x42

@@ -102,7 +102,11 @@ def get_main(outarm):
 
     def ourcheck(machine, enc, instr):
         # we do the check ourselves to be able to terminate the VM cleanly
-        eto = machine._reg_z__emulator_termination_opcode
+        # registers of type option(%bv) are stored in three fields
+        eto = outarm.Union_zoptionzIbzK.unpack_option(
+            machine._reg_z__emulator_termination_opcode_width,
+            machine._reg_z__emulator_termination_opcode_val,
+            machine._reg_z__emulator_termination_opcode_data)
         if isinstance(eto, outarm.Union_zoptionzIbzK_zSomezIbzK):
             opcode = outarm.Union_zoptionzIbzK_zSomezIbzK.convert(eto)
             if opcode.touint() == instr:

@@ -17,6 +17,28 @@ def bfs_edges(start):
             yield block, succ
 
 
+def has_cycle(graph):
+    """ is there a loop in the control flow of graph? """
+    # iterative depth-first search, the graphs can be huge
+    finished = set()
+    active = {graph.startblock}
+    stack = [(graph.startblock, iter(graph.startblock.next_blocks()))]
+    while stack:
+        block, successors = stack[-1]
+        for succ in successors:
+            if succ in active:
+                return True
+            if succ not in finished:
+                active.add(succ)
+                stack.append((succ, iter(succ.next_blocks())))
+                break
+        else:
+            stack.pop()
+            active.remove(block)
+            finished.add(block)
+    return False
+
+
 def split_graph(graph, codegen, functyp, next_name, min_size, start_block=None):
     if start_block is None:
         start_block = graph.startblock
@@ -24,6 +46,13 @@ def split_graph(graph, codegen, functyp, next_name, min_size, start_block=None):
     all_blocks = set(graph.iterblocks())
     def is_end_block(block):
         return len(block.next.next_blocks()) == 0
+    def can_be_startblock(block):
+        # A loop is never cut in two, because graph1blocks always contains all
+        # the predecessors of its blocks. But the block can be a loop header,
+        # then graph2 would have to jump to its own startblock.
+        if any(isinstance(op, ir.Phi) for op in block.operations):
+            return False
+        return all(pred in graph1blocks for pred in preds[block])
     # split graph, starting from exit edges (ie an edge going to a block
     # ending with Return or Raise)
     graph1blocks = set()
@@ -67,7 +96,8 @@ def split_graph(graph, codegen, functyp, next_name, min_size, start_block=None):
         # if we only have a single transfer_block left, we have a potential
         # split
         if len(transfer_blocks) == 1:
-            if len(graph1blocks) > min_size:
+            transferblock, = transfer_blocks
+            if len(graph1blocks) > min_size and can_be_startblock(transferblock):
                 break
         if len(graph1blocks) == len(all_blocks):
             # didn't manage to split
@@ -129,6 +159,9 @@ def split_graph(graph, codegen, functyp, next_name, min_size, start_block=None):
     graph2typ = types.Function(types.Tuple(tuple(argtyps)), functyp.restype)
     graph2 = ir.Graph(next_name, newargs, transferblock)
     graph2.replace_ops(replacements)
+    if graph.has_loop:
+        graph2.has_loop = has_cycle(graph2)
+        graph.has_loop = has_cycle(graph)
     graph.check()
     codegen.print_debug_msg("previous size", len(all_blocks), "afterwards:", len(graph1blocks), len(graph2blocks))
     return graph2, graph2typ, len(graph2blocks)

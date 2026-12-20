@@ -19,6 +19,12 @@ class __extend__(pairtype(types.SmallFixedBitVector, types.SmallFixedBitVector))
             return "supportcode.raise_type_error('can not convert bv%s to bv%s')" % (from_.width, to.width)
         return expr
 
+class __extend__(pairtype(types.SmallFixedBitVector, types.BigFixedBitVector)):
+    def convert((from_, to), expr, codegen):
+        # the widths are always different. this shows up in unreachable code,
+        # when a function is specialized for a small width
+        return "supportcode.raise_type_error('can not convert bv%s to bv%s')" % (from_.width, to.width)
+
 class __extend__(pairtype(types.GenericBitVector, types.SmallFixedBitVector)):
     def convert((from_, to), expr, codegen):
         return "%s.touint(%s)" % (expr, to.width)
@@ -68,17 +74,19 @@ class __extend__(pairtype(types.Tuple, types.Tuple)):
                 codegen.emit("return res")
         return "%s(%s)" % (pyname, expr)
 
+def convert_vector_elements(from_, to, expr, codegen):
+    if from_.typ is to.typ:
+        return expr
+    return "[%s for x in %s]" % (pair(from_.typ, to.typ).convert('x', codegen), expr)
+
 class __extend__(pairtype(types.Vec, types.FVec)):
     def convert((from_, to), expr, codegen):
-        return expr
+        return convert_vector_elements(from_, to, expr, codegen)
 
 class __extend__(pairtype(types.FVec, types.Vec)):
     def convert((from_, to), expr, codegen):
-        return expr
+        return convert_vector_elements(from_, to, expr, codegen)
 
 class __extend__(pairtype(types.Vec, types.Vec)):
     def convert((from_, to), expr, codegen):
-        if from_.typ is to.typ:
-            return expr
-        return "[%s for x in %s]" % (pair(from_.typ, to.typ).convert('x', codegen), expr)
-
+        return convert_vector_elements(from_, to, expr, codegen)

@@ -11,8 +11,9 @@ class FakeCodeGen:
     method_graphs_by_name = {}
     inline_dependencies = defaultdict(set)
 
-    def print_debug_msg(*args):
-        pass
+    def print_debug_msg(self, msg, *args):
+        # the optimizations must reach a fixpoint
+        assert "LIMIT REACHED" not in msg
 
     def get_effects(self, function_name):
         return None
@@ -5095,3 +5096,22 @@ def test_exception_check_without_call_is_removed():
     remove_double_exception_check(graph, fakecodegen)
     graph.check()
     assert _count_exception_checks(graph) == 1
+
+
+def test_available_int64_is_found_without_endless_loop():
+    # the int_to_int64 of i0 in block0 must be found when optimizing the emod.
+    # If it isn't, every iteration adds a new one and then removes it again
+    class C(FakeCodeGen):
+        builtin_names = dict(FakeCodeGen.builtin_names, zemod_nat="emod_int")
+    za = Argument('za', MachineInt())
+    block0 = Block()
+    i0 = block0.emit(Operation, 'zf', [za], Int(), None, None)
+    i1 = block0.emit(Operation, 'zz5izDzKz5i64', [i0], MachineInt(), None, None)
+    i2 = block0.emit(Operation, 'zz5i64zDzKz5i', [za], Int(), None, None)
+    i3 = block0.emit(Operation, 'zemod_nat', [i2, i0], Int(), None, None)
+    i4 = block0.emit(Operation, 'zg', [i1, i3], Unit(), None, None)
+    block0.next = Return(i4, None)
+    graph = Graph('f', [za], block0)
+    light_simplify(graph, C())
+    res = "\n".join(print_graph_construction(graph))
+    assert res.count('zz5izDzKz5i64') == 1

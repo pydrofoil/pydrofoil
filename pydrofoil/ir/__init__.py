@@ -2031,8 +2031,11 @@ class BaseOptimizer(object):
         self.newoperations = None
         self.replacements = {}
         # cse attributes
-        self.cse_op_available = {}  # block -> block -> prev_op
+        self.cse_op_available = {}  # block -> key number -> prev_op
         self.cse_op_available_in_block = None
+        # the keys are nested tuples that are slow to hash, therefore use
+        # numbers for them in the dictionaries above
+        self._cse_key_numbers = {}  # key -> number
 
     def __repr__(self):
         return "<%s %s>" % (self.__class__.__name__, self.graph)
@@ -2150,7 +2153,7 @@ class BaseOptimizer(object):
                     res.resolved_type,
                 )
                 self.cse_op_available_in_block[
-                    writekey
+                    self._cse_key_number(writekey)
                 ] = self.replacements.get(res, res)
             if isinstance(
                 op, StructConstruction
@@ -2163,7 +2166,7 @@ class BaseOptimizer(object):
                         val.resolved_type,
                     )
                     self.cse_op_available_in_block[
-                        writekey
+                        self._cse_key_number(writekey)
                     ] = self.replacements.get(val, val)
         else:
             key = (
@@ -2173,6 +2176,7 @@ class BaseOptimizer(object):
                 op.resolved_type,
             )
         if key is not None:
+            key = self._cse_key_number(key)
             if key in self.cse_op_available_in_block:
                 block.operations[index] = None
                 self._need_dead_code_removal = True
@@ -2182,6 +2186,11 @@ class BaseOptimizer(object):
         self.newoperations.append(op)
 
     # some cse helpers
+
+    def _cse_key_number(self, key):
+        return self._cse_key_numbers.setdefault(
+            key, len(self._cse_key_numbers)
+        )
 
     def _cse_is_tuplestruct_typ(self, typ):
         return isinstance(typ, types.Struct) and typ.tuplestruct
@@ -2314,6 +2323,7 @@ class BaseOptimizer(object):
             self._cse_comparison_tuple([arg]),
             types.MachineInt(),
         )
+        key = self._cse_key_number(key)
         if (
             self.cse_op_available_in_block
             and key in self.cse_op_available_in_block

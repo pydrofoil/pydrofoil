@@ -386,7 +386,7 @@ isla/isla-sail/plugin.cmxs: sail/_opam/bin/sail isla/isla-sail/Makefile ## build
 
 # pydrofoil-x86-translated-test needs SeaBIOS (package seabios), use
 # X86_BINARY=pydrofoil-x86-nojit to test the version without a JIT.
-# regen-x86-ir-files takes about 10 minutes and needs Sail 0.20.3.
+# regen-x86-ir-files takes about 10 minutes.
 
 .PHONY: pydrofoil-x86-test
 pydrofoil-x86-test: pypy_binary/bin/python pypy2/rpython/bin/rpython x86/x86_model.ir x86/platform/platform.o ## Run the x86 emulator unit tests
@@ -416,7 +416,7 @@ x86/x86_model.ir:
 	$(MAKE) regen-x86-ir-files
 
 .PHONY: regen-x86-ir-files
-regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR, needs Sail 0.20.3
+regen-x86-ir-files: isla/isla-sail/plugin.cmxs sail-x86/system-emu/devices.h ## Build x86 IR
 	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
 	cd sail-x86/model && \
 	isla-sail -O --Oconstant-fold --memo-z3 --memo-z3-path ${PWD}/x86/z3_cache \

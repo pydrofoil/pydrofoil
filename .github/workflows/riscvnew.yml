@@ -1,0 +1,95 @@
+name: RISC-V (new model)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+# Limit tests to latest commit on branches other than main
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Set up PyPy 2.7
+      uses: actions/setup-python@v5
+      with:
+        python-version: "pypy-2.7-v7.3.17"
+
+    - name: Download PyPy and install dependencies
+      run: |
+        make pypy_binary/bin/python
+        make pypy2/rpython/bin/rpython
+
+    # the IR and the configuration schema are not checked in
+    - name: Restore cached IR
+      id: cache-ir-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          riscvnew/riscv_model_RV64.ir
+          riscvnew/config/schema_RV64.json
+          riscvnew/z3_cache
+        key: riscvnew-${{ matrix.os }}-${{ hashFiles('opam-state.export', 'jibplugin/*.ml', 'riscvnew/config/fixed_RV64.json', 'sail-riscv/model/**') }}
+        # for an older version rebuild the IR, but reuse its z3 results
+        restore-keys: riscvnew-${{ matrix.os }}-
+
+    - name: Build IR file
+      if: steps.cache-ir-restore.outputs.cache-hit != 'true'
+      run: |
+        sudo apt install -y opam zlib1g-dev pkg-config libgmp-dev z3
+        opam init --disable-sandboxing -y
+        make regen-riscvnew-ir-files
+
+    - name: Save cached IR
+      if: steps.cache-ir-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          riscvnew/riscv_model_RV64.ir
+          riscvnew/config/schema_RV64.json
+          riscvnew/z3_cache
+        key: ${{ steps.cache-ir-restore.outputs.cache-primary-key }}
+
+    - name: Unit tests
+      run: |
+        make pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o
+        ./pypy_binary/bin/python pypy2/pytest.py -v riscvnew/
+
+    - name: Translate
+      run: |
+        make pydrofoil-riscvnew
+
+    - name: Run the riscv-tests
+      run: |
+        make riscvnew-tests
+
+    - name: Upload binary
+      uses: actions/upload-artifact@v4
+      with:
+        name: pydrofoil-riscvnew-${{ matrix.os }}
+        path: ./pydrofoil-riscvnew
+
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: riscvnew-tests.xml-${{ matrix.os }}
+        path: pydrofoil-riscvnew-tests.xml

@@ -34,3 +34,8 @@ cheriot/cheriot_model_rv32.ir
 x86/z3_cache
 pydrofoil-x86*
 x86/platform/*.o
+riscvnew/riscv-tests/
+pydrofoil-riscvnew-tests.xml
+riscvnew/z3_cache
+riscvnew/riscv_model_RV64.ir
+riscvnew/config/schema_RV64.json

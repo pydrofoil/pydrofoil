@@ -13,3 +13,6 @@
 [submodule "sail-x86"]
 	path = sail-x86
 	url = https://github.com/shina-lab/sail-x86
+[submodule "sail-riscv"]
+	path = sail-riscv
+	url = https://github.com/riscv/sail-riscv.git

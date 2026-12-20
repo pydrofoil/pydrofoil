@@ -390,6 +390,47 @@ jibplugin/plugin.cmxs: sail/_opam/bin/sail $(wildcard jibplugin/*.ml) ## Build t
 	eval `opam config env --switch=sail/ --set-switch` && cd jibplugin && $(MAKE)
 
 
+## new RISC-V model (sail-riscv 0.17 and later, configured at runtime)
+
+RISCVNEW_TESTS_VERSION = 2026-08-20 # sail-riscv/test/sail_riscv_tests_version.txt
+
+pydrofoil-riscvnew: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscvnew/riscv_model_RV64.ir ## Build the pydrofoil emulator of the new RISC-V model
+	pkg-config libffi # if this fails, libffi development headers aren't installed
+	PYTHONPATH=. pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -Ojit --output=pydrofoil-riscvnew riscvnew/targetriscvnew.py
+
+riscvnew/riscv-tests/rv64ui-p-addi: ## Download the riscv-tests that sail-riscv uses
+	mkdir -p riscvnew/riscv-tests
+	curl -fL https://github.com/riscv-software-src/sail-riscv-tests/releases/download/$(strip $(RISCVNEW_TESTS_VERSION))/riscv-tests.tar.gz | tar xz -C riscvnew/riscv-tests
+
+.PHONY: riscvnew-tests
+riscvnew-tests: pypy_binary/bin/python pydrofoil-riscvnew riscvnew/riscv-tests/rv64ui-p-addi ## Run the riscv-tests with the new RISC-V model
+	./pypy_binary/bin/python riscvnew/run_tests.py
+
+sail-riscv/model/riscv.sail_project: ## Clone the sail-riscv submodule
+	git submodule update --init --depth 1 sail-riscv
+
+# the IR and the schema are not checked in. this makes them if they are
+# missing, after changes to Sail, the plugin or the model use
+# regen-riscvnew-ir-files
+riscvnew/riscv_model_RV64.ir:
+	$(MAKE) regen-riscvnew-ir-files
+
+.PHONY: regen-riscvnew-ir-files
+regen-riscvnew-ir-files: sail-riscv/model/riscv.sail_project jibplugin/plugin.cmxs ## Build the IR and the configuration schema of the new RISC-V model
+	PATH=${realpath jibplugin/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
+	cd sail-riscv/model && \
+	isla-sail --strict-var --strict-bitvector --strict-exponentials -O --Oconstant-fold \
+		--memo-z3 --memo-z3-path ${PWD}/riscvnew/z3_cache \
+		--isla-preserve init_model --isla-preserve init_boot_requirements \
+		--isla-preserve try_step --isla-preserve tick_clock \
+		--isla-preserve config_is_valid --isla-preserve ext_decode \
+		--isla-preserve ext_decode_compressed --isla-preserve set_pc_reset_address \
+		--isla-preserve enable_htif --isla-preserve generate_dts \
+		--config ${PWD}/riscvnew/config/fixed_RV64.json \
+		--output-schema ${PWD}/riscvnew/config/schema_RV64.json \
+		--all-modules riscv.sail_project -o ${PWD}/riscvnew/riscv_model_RV64
+
+
 ## x86 targets
 
 # pydrofoil-x86-translated-test needs SeaBIOS (package seabios), use

@@ -243,6 +243,8 @@ class Codegen(specialize.FixpointSpecializer):
         )
         self.add_global("@lt_unsigned64", "supportcode.lt_unsigned64")
         self.add_global("@lteq_unsigned64", "supportcode.lteq_unsigned64")
+        self.add_global("@gt_unsigned64", "supportcode.gt_unsigned64")
+        self.add_global("@sail_unsigned", "supportcode.sail_unsigned")
         self.add_global("@gteq_unsigned64", "supportcode.gteq_unsigned64")
         self.add_global(
             "@pack_smallfixedbitvector", "supportcode.pack_smallfixedbitvector"

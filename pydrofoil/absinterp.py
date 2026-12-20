@@ -337,6 +337,10 @@ class Range(object):
 
     def make_le_const(self, const):
         if self.high is None or const < self.high:
+            if self.low is not None and const < self.low:
+                # contradiction, the code is unreachable. the old range is
+                # still correct
+                return self
             return Range(self.low, const)
         return self
 
@@ -355,6 +359,8 @@ class Range(object):
 
     def make_ge_const(self, const):
         if self.low is None or const > self.low:
+            if self.high is not None and const > self.high:
+                return self  # contradiction, see make_le_const
             return Range(const, self.high)
         return self
 

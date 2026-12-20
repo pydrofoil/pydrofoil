@@ -90,3 +90,8 @@ class __extend__(pairtype(types.FVec, types.Vec)):
 class __extend__(pairtype(types.Vec, types.Vec)):
     def convert((from_, to), expr, codegen):
         return convert_vector_elements(from_, to, expr, codegen)
+
+class __extend__(pairtype(types.FVec, types.FVec)):
+    def convert((from_, to), expr, codegen):
+        assert from_.number == to.number
+        return convert_vector_elements(from_, to, expr, codegen)

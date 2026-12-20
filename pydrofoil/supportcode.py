@@ -810,6 +810,13 @@ def lteq_unsigned64(machine, ua, ub):
 
 
 @purefunction
+def gt_unsigned64(machine, ua, ub):
+    assert isinstance(ua, r_uint)
+    assert isinstance(ub, r_uint)
+    return ua > ub
+
+
+@purefunction
 def gteq_unsigned64(machine, ua, ub):
     assert isinstance(ua, r_uint)
     assert isinstance(ub, r_uint)

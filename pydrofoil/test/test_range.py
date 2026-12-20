@@ -671,3 +671,14 @@ def test_make_gt_hypothesis_enum(ra, rb):
         for b in range(rb.low, rb.high + 1):
             if a > b:
                 assert r.contains(a)
+
+
+def test_make_contradiction():
+    # happens in unreachable code
+    r = Range(3, 10)
+    assert r.make_le_const(2) == r
+    assert r.make_ge_const(11) == r
+    assert r.make_lt_const(3) == r
+    assert r.make_gt_const(10) == r
+    assert r.make_le_const(3) == Range(3, 3)
+    assert r.make_ge_const(10) == Range(10, 10)

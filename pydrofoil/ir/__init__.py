@@ -629,8 +629,12 @@ class SSABuilder(object):
                                     )
                                 )
                             else:
-                                assert (
-                                    targettyp.typ is types.GenericBitVector()
+                                assert isinstance(
+                                    targettyp.typ,
+                                    (
+                                        type(types.GenericBitVector()),
+                                        types.BigFixedBitVector,
+                                    ),
                                 )
                                 arg = self._addop(Cast(arg, targettyp.typ))
                         castop = PackPackedField(arg)
@@ -813,11 +817,25 @@ def extract_global_value(graph, name):
     if name != lastop.name:
         return
     value = lastop.args[0]
-    if not isinstance(value, (StructConstruction, Constant)):
+    if isinstance(value, StructConstruction):
+        if not all(_can_copy_struct_arg(arg) for arg in value.args):
+            return
+    elif not isinstance(value, Constant):
         return
     return value
 
 
+def _can_copy_struct_arg(arg):
+    # needs to fit the cases in SSABuilder._get_arg
+    if isinstance(arg, Constant):
+        return True
+    return (
+        isinstance(arg, Cast)
+        or (isinstance(arg, Operation) and arg.name == INT_TO_INT64_NAME)
+    ) and isinstance(arg.args[0], Constant)
+
+
+CONFIG_READ_NAME = "$zconfig_read"
 INT_TO_INT64_NAME = "zz5izDzKz5i64"
 INT64_TO_INT_NAME = "zz5i64zDzKz5i"
 

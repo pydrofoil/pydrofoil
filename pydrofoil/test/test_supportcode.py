@@ -2747,3 +2747,13 @@ def test_big_integer_slice(value, length, start):
     res = i.slice(length, start)
     assert res.size() == length
     assert res.tolong() == (value >> start) % 2 ** length
+
+
+def test_compare_unsigned64():
+    values = [r_uint(0), r_uint(1), r_uint(2 ** 63), r_uint(-1)]
+    for i, a in enumerate(values):
+        for j, b in enumerate(values):
+            assert supportcode.lt_unsigned64(None, a, b) == (i < j)
+            assert supportcode.lteq_unsigned64(None, a, b) == (i <= j)
+            assert supportcode.gt_unsigned64(None, a, b) == (i > j)
+            assert supportcode.gteq_unsigned64(None, a, b) == (i >= j)

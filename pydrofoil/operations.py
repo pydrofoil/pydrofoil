@@ -45,6 +45,9 @@ def ruint_mask(s, width):
         return s
     return "(%s) & r_uint(0x%x)" % (s, (1 << width) - 1)
 
+def _is_const_in_range(sarg, low, high):
+    return sarg.isdigit() and low <= int(sarg) <= high
+
 class __extend__(types.SmallFixedBitVector):
     def checkwidths(self, argtyps):
         for typ in argtyps:
@@ -54,6 +57,69 @@ class __extend__(types.SmallFixedBitVector):
         assert restyp is types.Bool()
         self.checkwidths(argtyps)
         return "%s == %s" % (sarg1, sarg2)
+
+    # The following operations are extremely common in the big models.
+    # Generating the expression instead of a call to the function in
+    # supportcode (which does the same thing) saves RPython from having to
+    # inline a hundred thousand calls. If the method returns None the call is
+    # used.
+
+    def make_op_code_special_eq_bits_bv_bv(self, ast, sargs, argtyps, restyp):
+        return "(%s == %s)" % tuple(sargs)
+
+    def make_op_code_special_neq_bits_bv_bv(self, ast, sargs, argtyps, restyp):
+        return "(%s != %s)" % tuple(sargs)
+
+    def make_op_code_special_and_vec_bv_bv(self, ast, sargs, argtyps, restyp):
+        return "(%s & %s)" % tuple(sargs)
+
+    def make_op_code_special_or_vec_bv_bv(self, ast, sargs, argtyps, restyp):
+        return "(%s | %s)" % tuple(sargs)
+
+    def make_op_code_special_xor_vec_bv_bv(self, ast, sargs, argtyps, restyp):
+        return "(%s ^ %s)" % tuple(sargs)
+
+    def make_op_code_special_bitvector_concat_bv_bv(self, ast, sargs, argtyps, restyp):
+        sarg1, swidth, sarg2 = sargs
+        if not _is_const_in_range(swidth, 0, 63):
+            return None
+        return "((%s << %s) | %s)" % (sarg1, swidth, sarg2)
+
+    def make_op_code_special_vector_subrange_fixed_bv_i_i(self, ast, sargs, argtyps, restyp):
+        sarg, shigh, slow = sargs
+        if not _is_const_in_range(slow, 0, 63):
+            return None
+        low = int(slow)
+        if not _is_const_in_range(shigh, low, 63):
+            return None
+        return self._subrange(sarg, low, int(shigh) - low + 1)
+
+    def make_op_code_special_slice_fixed_bv_i_i(self, ast, sargs, argtyps, restyp):
+        sarg, sstart, slength = sargs
+        if not _is_const_in_range(sstart, 0, 63):
+            return None
+        start = int(sstart)
+        if not _is_const_in_range(slength, 1, 64 - start):
+            return None
+        return self._subrange(sarg, start, int(slength))
+
+    def _subrange(self, sarg, low, width):
+        if low:
+            sarg = "(%s >> %s)" % (sarg, low)
+        return "(%s)" % (ruint_mask(sarg, width), )
+
+    def make_op_code_special_vector_update_subrange_fixed_bv_i_i_bv(self, ast, sargs, argtyps, restyp):
+        sarg, shigh, slow, snew = sargs
+        if not _is_const_in_range(slow, 0, 63):
+            return None
+        low = int(slow)
+        if not _is_const_in_range(shigh, low, 63):
+            return None
+        ones = (1 << (int(shigh) - low + 1)) - 1
+        mask = ~(ones << low) & 0xffffffffffffffff
+        if low:
+            snew = "(%s << %s)" % (snew, low)
+        return "((%s & r_uint(0x%x)) | %s)" % (sarg, mask, snew)
 
 class __extend__(types.GenericBitVector):
     def make_op_code_special_eq(self, ast, (sarg1, sarg2), argtyps, restyp):

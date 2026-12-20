@@ -207,6 +207,8 @@ class CodeEmitter(object):
                 name = "@not"
             elif n == "supportcode.eq_anything":
                 name = "@eq"
+        # getting the arguments works only once, if they are used only here
+        sargs = [self._get_arg(arg) for arg in op.args]
         if name.startswith("@"):
             meth = getattr(
                 op.args[0].resolved_type,
@@ -216,13 +218,14 @@ class CodeEmitter(object):
             if meth:
                 res = meth(
                     self.codegen,
-                    [self._get_arg(arg) for arg in op.args],
+                    sargs,
                     argtyps,
                     restyp,
                 )
-                self._op_helper(op, res)
-                return
-        args = self._get_args(op.args)
+                if res is not None:
+                    self._op_helper(op, res)
+                    return
+        args = ", ".join(sargs)
         opname = codegen.getname(name)
         info = codegen.getinfo(name)
         if isinstance(info.typ, types.Function) or opname.startswith(
@@ -375,31 +378,42 @@ class CodeEmitter(object):
         )
         return self._op_helper(op, read)
 
+    def _raise_sail_error(self, message):
+        """Return the statement that raises a SailError with the message."""
+        if not isinstance(message, ir.StringConstant):
+            return "raise supportcode.sail_error(%s)" % self._get_arg(message)
+        # there are a lot of these in the big models, so use prebuilt
+        # exceptions to keep the code small
+        constr = "supportcode.SailError(%s)" % self._get_arg(message)
+        with self.codegen.cached_declaration(constr, "sail_error") as name:
+            self.codegen.emit("%s = %s" % (name, constr))
+        return "raise %s # %s" % (name, self._get_arg(message))
+
     def emit_op_RangeCheck(self, op):
         arg0 = self._get_arg(op.args[0])
-        arg3 = self._get_arg(op.args[3])
+        raise_error = self._raise_sail_error(op.args[3])
 
         if op.args[0].resolved_type == types.Bool():
             low = op.args[1].number
             high = op.args[2].number
             if low == high:
                 self.codegen.emit(
-                    "if %s%s: raise supportcode.SailError(%s)"
+                    "if %s%s: %s"
                     % (
                         "not " if low else "",
                         arg0,
-                        arg3,
+                        raise_error,
                     )
                 )
             return
         elif op.args[0].resolved_type == types.MachineInt():
             self.codegen.emit(
-                "if not (%s <= %s <= %s): raise supportcode.SailError(%s)"
+                "if not (%s <= %s <= %s): %s"
                 % (
                     op.args[1].number,
                     arg0,
                     op.args[2].number,
-                    arg3,
+                    raise_error,
                 )
             )
             return
@@ -411,7 +425,7 @@ class CodeEmitter(object):
             return
         if op.args[0].resolved_type == types.Int():
             self.codegen.emit(
-                "if not (%s%s%s): raise supportcode.SailError(%s)"
+                "if not (%s%s%s): %s"
                 % (
                     ""
                     if low_is_unit
@@ -420,12 +434,12 @@ class CodeEmitter(object):
                     ""
                     if high_is_unit
                     else "%s.le(%s)" % (arg0, self._get_arg(high_optional)),
-                    arg3,
+                    raise_error,
                 )
             )
         elif op.args[0].resolved_type == types.Packed(types.Int()):
             self.codegen.emit(
-                "if not (%s%s%s): raise supportcode.SailError(%s)"
+                "if not (%s%s%s): %s"
                 % (
                     ""
                     if low_is_unit
@@ -436,7 +450,7 @@ class CodeEmitter(object):
                     if high_is_unit
                     else "%s.ge_packed(%s)"
                     % (self._get_arg(high_optional), arg0),
-                    arg3,
+                    raise_error,
                 )
             )
         elif op.args[0].resolved_type == types.GenericBitVector():
@@ -444,29 +458,29 @@ class CodeEmitter(object):
                 self.codegen.emit(
                     (
                         "if not isinstance(%s, bitvector.SmallBitVector): "
-                        "raise supportcode.SailError(%s)"
+                        "%s"
                     )
-                    % (arg0, arg3)
+                    % (arg0, raise_error)
                 )
             assert not low_is_unit and not high_is_unit
             self.codegen.emit(
                 (
                     "if not (%s <= %s.size() <= %s): "
-                    "raise supportcode.SailError(%s)"
+                    "%s"
                 )
-                % (op.args[1].number, arg0, op.args[2].number, arg3)
+                % (op.args[1].number, arg0, op.args[2].number, raise_error)
             )
         elif op.args[0].resolved_type == types.Packed(
             types.GenericBitVector()
         ):
             if op.args[2].number <= 64:
                 self.codegen.emit(
-                    "if %s[2] is not None: raise supportcode.SailError(%s)"
-                    % (arg0, arg3)
+                    "if %s[2] is not None: %s"
+                    % (arg0, raise_error)
                 )
             self.codegen.emit(
-                "if not (%s <= %s[0] <= %s): raise supportcode.SailError(%s)"
-                % (op.args[1].number, arg0, op.args[2].number, arg3)
+                "if not (%s <= %s[0] <= %s): %s"
+                % (op.args[1].number, arg0, op.args[2].number, raise_error)
             )
             pass
         else:
@@ -498,10 +512,7 @@ class CodeEmitter(object):
             self._emit_next_helper(next, "assert 0, 'unreachable'")
 
     def emit_next_Raise(self, next):
-        res = self._get_arg(next.kind)
-        self._emit_next_helper(
-            next, "raise supportcode.SailError(%s)" % (res,)
-        )
+        self._emit_next_helper(next, self._raise_sail_error(next.kind))
 
     def emit_next_Goto(self, next):
         self._emit_jump(next.target, next)

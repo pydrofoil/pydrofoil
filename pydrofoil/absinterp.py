@@ -1447,7 +1447,8 @@ def _make_check(location, value, block, index, has_changed_before):
 
 class LocationManager(object):
     def __init__(self):
-        self._all_locations = []  # type: list[Location]
+        # locations that got a new value since the last call to find_modified
+        self._written_locations = set()  # type: set[Location]
         self._argument_locations = (
             {}
         )  # type: dict[tuple[ir.Graph, ir.Argument], Location]
@@ -1461,16 +1462,15 @@ class LocationManager(object):
 
     def new_location(self, typ, message):
         # type: (types.Type, str) -> Location
-        loc = Location(self, typ, message)
-        self._all_locations.append(loc)
-        return loc
+        return Location(self, typ, message)
 
     def find_modified(self):
         # type: () -> frozenset[Location]
         modified = set()
-        for location in self._all_locations:
+        for location in self._written_locations:
             if location._recompute():
                 modified.add(location)
+        self._written_locations.clear()
         return frozenset(modified)
 
     def get_location_for_argument(self, graph, arg):
@@ -1551,8 +1551,11 @@ class Location(object):
         """Give a new value for the bound from source graph."""
         default = default_for_type(self._typ)
         new_bound = new_bound.make_ge(default).make_le(default)
-        self.writes[graph, graph_position] = new_bound
         assert self.bound.contains_range(new_bound)
+        key = graph, graph_position
+        if key not in self.writes or self.writes[key] != new_bound:
+            self.writes[key] = new_bound
+            self._manager._written_locations.add(self)
 
     def read(self, graph):
         self.readers.add(graph)
@@ -1563,13 +1566,17 @@ class Location(object):
         if not self.writes or self._recompute_counter > _RECOMPUTE_LIMIT:
             return False
         old = self.bound
-        new = Range.union_many(self.writes.values())
+        new = None
+        for bound in self.writes.itervalues():
+            new = bound if new is None else new.union(bound)
+            if new == old:
+                # all the writes are contained in the old bound, so the union
+                # can't become bigger than that
+                return False
         assert old.contains_range(new)
-        if new != old:
-            self._recompute_counter += 1
-            self.bound = new
-            return True
-        return False
+        self._recompute_counter += 1
+        self.bound = new
+        return True
 
 
 class InterproceduralAbstractInterpreter(AbstractInterpreter):

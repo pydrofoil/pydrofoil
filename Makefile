@@ -261,9 +261,12 @@ sail-arm/arm-v9.4-a/src/v8_base.sail: ## Clone the sail-arm submodule
 	git submodule update --init --depth 1
 
 .PHONY: regen-arm-ir-files
-regen-arm-ir-files: sail-arm/arm-v9.4-a/src/v8_base.sail isla/isla-sail/plugin.cmxs ## Build ARM IR
-	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` &&  make -C sail-arm/arm-v9.4-a/ gen_ir
-	mv sail-arm/arm-v9.4-a/ir/armv9.ir arm/
+regen-arm-ir-files: sail-arm/arm-v9.4-a/src/v8_base.sail isla/isla-sail/plugin.cmxs pypy_binary/bin/python ## Build ARM IR
+	mkdir -p arm/build
+	cp -r sail-arm/arm-v9.4-a/* arm/build
+	pypy_binary/bin/python arm/merge_bit_patterns.py arm/build/src/*.sail
+	PATH=${realpath isla/isla-sail/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && make -C arm/build gen_ir ISLA_SPLICE=${PWD}/arm/no_splice.sail
+	mv arm/build/ir/armv9.ir arm/
 
 ## CHERIoT targets
 

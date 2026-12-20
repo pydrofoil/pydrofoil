@@ -23,6 +23,7 @@ perf.data.old
 callgrind.out*
 riscv/generated/
 arm/generated/
+arm/build/
 x86/generated/
 cheriot/generated/
 pydrofoil/test/nand2tetris/generated/

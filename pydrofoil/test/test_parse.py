@@ -363,3 +363,15 @@ fn zf(zregs) {
     assert body[6].value == ListOperation("@tl", Var("zregs"))
     # the element type isn't a tuple
     assert body[5].typ == ListType(StructType("zregion"))
+
+
+def test_string_escapes():
+    res = parser.parse(lexer.lex(r'''
+fn zf(zx) {
+  zz40 : %string `1;
+  zz40 = zconcat_str("a \"quoted\" word\n", "\\") `1;
+  return = zz40 `1;
+  end;
+}'''))
+    call = res.declarations[0].body[1]
+    assert [eval(arg.string) for arg in call.args] == ['a "quoted" word\n', '\\']

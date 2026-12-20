@@ -1859,14 +1859,13 @@ def fast_read_mem_i_bv_i_isfetch(machine, addr_size, addr, n, isfetch):
 
 @jit.unroll_safe
 def _platform_read_mem_slowpath(machine, mem, read_kind, addr, n):
-    value = None
-    for i in range(n - 1, -1, -1):
+    # starts with the most significant byte. no None as the start value,
+    # that made the annotator specialize the users of the result for None
+    assert n > 0
+    value = bitvector.SmallBitVector(8, mem.read(addr + n - 1, 1))
+    for i in range(n - 2, -1, -1):
         byteval = mem.read(addr + i, 1)
-        nextbyte = bitvector.SmallBitVector(8, byteval)
-        if value is None:
-            value = nextbyte
-        else:
-            value = value.append(nextbyte)
+        value = value.append(bitvector.SmallBitVector(8, byteval))
     return value
 
 

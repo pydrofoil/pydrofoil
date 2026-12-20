@@ -4,6 +4,7 @@ from pydrofoil import ir
 
 
 class MockCodegen(object):
+    config = None
     builtin_names = {
         "zz5izDzKz5i64": "int_to_int64",
         "zz5i64zDzKz5i": "int64_to_int",

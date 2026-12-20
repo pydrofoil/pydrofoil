@@ -1980,8 +1980,9 @@ class LetsBase(object):
 
 
 class Globals(object):
-    _immutable_fields_ = ["mem"]
+    _immutable_fields_ = ["mem", "config"]
     _pydrofoil_enum_read_ifetch_value = -1
+    config = None  # only used if the model has a runtime configuration
 
     def __init__(self):
         from pydrofoil import mem as mem_mod

@@ -86,7 +86,9 @@ let config_read_id = "config_read"
 let string_of_name =
   let ssa_num n = if n = -1 then "" else ("/" ^ string_of_int n) in
   function
-  | Jib.Abstract id -> "abstract_" ^ zencode_id id
+  | Jib.Abstract id ->
+     (* there is often a let with the same name, # can't be part of an identifier *)
+     Util.zencode_string (string_of_id id ^ "#abstract")
   | Gen (v1, v2, n) -> Util.zencode_string (string_of_int v1 ^ "." ^ string_of_int v2) ^ ssa_num n
   | Name (id, n) -> zencode_id id ^ ssa_num n
   | Have_exception n ->

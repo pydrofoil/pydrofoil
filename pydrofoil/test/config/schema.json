@@ -5,35 +5,9 @@
     "base": {
       "type": "object",
       "properties": {
-        "name": { "description": "conf.sail:18.20-18.36", "type": "string" },
+        "name": { "description": "conf.sail:24.20-24.36", "type": "string" },
         "offset": {
-          "description": "conf.sail:28.53-28.71",
-          "oneOf": [
-            {
-              "type": "array",
-              "items": { "type": "boolean" },
-              "minItems": 64,
-              "maxItems": 64
-            },
-            {
-              "type": "object",
-              "properties": {
-                "len": { "type": "integer", "const": 64 },
-                "value": {
-                  "oneOf": [
-                    { "type": "string", "pattern": "^0x[0-9a-fA-F_]+$" },
-                    { "type": "string", "pattern": "^0b[0-1_]+$" },
-                    { "type": "string", "pattern": "^[0-9_]+$" }
-                  ]
-                }
-              },
-              "required": [ "len", "value" ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        "reset": {
-          "description": "conf.sail:29.27-29.44",
+          "description": "conf.sail:54.53-54.71",
           "type": "object",
           "properties": {
             "len": { "type": "string", "const": "xlen" },
@@ -48,6 +22,26 @@
           "required": [ "len", "value" ],
           "additionalProperties": false
         },
+        "reset": {
+          "description": "conf.sail:55.27-55.44",
+          "type": "object",
+          "properties": {
+            "len": { "type": "string", "const": "xlen" },
+            "value": {
+              "oneOf": [
+                { "type": "string", "pattern": "^0x[0-9a-fA-F_]+$" },
+                { "type": "string", "pattern": "^0b[0-1_]+$" },
+                { "type": "string", "pattern": "^[0-9_]+$" }
+              ]
+            }
+          },
+          "required": [ "len", "value" ],
+          "additionalProperties": false
+        },
+        "small_offset": {
+          "description": "conf.sail:29.30-29.54",
+          "type": "integer"
+        },
         "xlen": {
           "anyOf": [
             { "type": "integer", "const": 32 },
@@ -55,7 +49,7 @@
           ]
         }
       },
-      "required": [ "name", "offset", "reset", "xlen" ]
+      "required": [ "name", "offset", "reset", "small_offset", "xlen" ]
     },
     "ext": {
       "type": "object",
@@ -64,7 +58,7 @@
           "type": "object",
           "properties": {
             "supported": {
-              "description": "conf.sail:28.6-28.28",
+              "description": "conf.sail:54.6-54.28",
               "type": "boolean"
             }
           },
@@ -74,7 +68,7 @@
           "type": "object",
           "properties": {
             "support_level": {
-              "description": "conf.sail:16.22-16.48",
+              "description": "conf.sail:22.22-22.48",
               "type": "string",
               "enum": [ "Disabled", "Full", "Integer" ]
             },
@@ -88,14 +82,49 @@
     "memory": {
       "type": "object",
       "properties": {
+        "default_region": {
+          "description": "conf.sail:26.40-26.68",
+          "type": "object",
+          "properties": {
+            "Some": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": { "type": "boolean" },
+                  "minItems": 32,
+                  "maxItems": 32
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "len": { "type": "integer", "const": 32 },
+                    "value": {
+                      "oneOf": [
+                        { "type": "string", "pattern": "^0x[0-9a-fA-F_]+$" },
+                        { "type": "string", "pattern": "^0b[0-1_]+$" },
+                        { "type": "string", "pattern": "^[0-9_]+$" }
+                      ]
+                    }
+                  },
+                  "required": [ "len", "value" ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "None": { "type": "null" }
+          },
+          "minProperties": 1,
+          "maxProperties": 1,
+          "additionalProperties": false
+        },
         "grain": {
-          "description": "conf.sail:17.27-17.46",
+          "description": "conf.sail:23.27-23.46",
           "type": "integer",
           "minimum": 0,
           "maximum": 63
         },
         "regions": {
-          "description": "conf.sail:19.29-19.50",
+          "description": "conf.sail:25.29-25.50",
           "type": "array",
           "items": {
             "type": "object",
@@ -129,14 +158,18 @@
                 ]
               },
               "size": { "type": "integer" },
-              "writable": { "type": "boolean" }
+              "writable": { "type": "boolean" },
+              "access": {
+                "type": "string",
+                "enum": [ "Disabled", "Full", "Integer" ]
+              }
             },
-            "required": [ "base", "size", "writable" ],
+            "required": [ "base", "size", "writable", "access" ],
             "additionalProperties": false
           }
         }
       },
-      "required": [ "grain", "regions" ]
+      "required": [ "default_region", "grain", "regions" ]
     }
   },
   "required": [ "base", "ext", "memory" ]

@@ -372,7 +372,9 @@ class SSABuilder(object):
                     self.variable_map[op.name] = value
                     continue
                 # weird special case for uint64c
-                if op.value is not None:
+                if op.value is not None and op.value.name == CONFIG_READ_NAME:
+                    ssaop = self._config_read(op.value, op.resolved_type)
+                elif op.value is not None:
                     args = self._get_args(op.value.args)
                     ssaop = Operation(
                         op.value.name,
@@ -389,6 +391,9 @@ class SSABuilder(object):
                         self.variable_map[op.name] = const
                         continue
                 self.variable_map[op.name] = self._addop(ssaop)
+            elif isinstance(op, parse.Operation) and op.name == CONFIG_READ_NAME:
+                ssaop = self._addop(self._config_read(op, op.resolved_type))
+                self._store(op.result, ssaop)
             elif isinstance(op, parse.Operation):
                 args = self._get_args(op.args)
                 if op.name == "$zinternal_vector_init":
@@ -544,6 +549,13 @@ class SSABuilder(object):
                 ssablock.next = JustStop()
             else:
                 xxx
+
+    def _config_read(self, op, resolved_type):
+        """ The value of a setting can't change, reading it is the same as
+        reading a let. """
+        (arg,) = op.args
+        name = self.codegen.config.add_setting(eval(arg.string), resolved_type)
+        return GlobalRead(name, resolved_type)
 
     def _get_args(self, args):
         return [self._get_arg(arg) for arg in args]

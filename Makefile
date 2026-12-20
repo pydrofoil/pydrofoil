@@ -378,6 +378,13 @@ sail/libsail.opam: ## Clone the sail submodule
 sail/_opam/bin/sail: sail/libsail.opam ## Build sail switch
 	opam switch import opam-state.export --switch sail/ -y
 
+regen-config-test: jibplugin/plugin.cmxs ## Build the IR of the test model with a runtime configuration
+	PATH=${realpath jibplugin/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
+	cd pydrofoil/test/config && isla-sail --strict-var -O --Oconstant-fold \
+		--isla-preserve step --isla-preserve get_default --isla-preserve get_grain_plus_one \
+		--isla-preserve region_level --isla-preserve vr1_length --isla-preserve get_count \
+		--config fixed.json --output-schema schema.json conf.sail -o conf && rm -f sail_smt_cache
+
 jibplugin/plugin.cmxs: sail/_opam/bin/sail $(wildcard jibplugin/*.ml) ## Build the Sail plugin that generates JIB IR
 	eval `opam config env --switch=sail/ --set-switch` && cd jibplugin && $(MAKE)
 

@@ -65,6 +65,7 @@ def _get_example_cse_global_with_effect_info():
 
 
 class MockCodegen(object):
+    config = None
     def __init__(self, graphs):
         self.all_graph_by_name = graphs
         self._effect_infos = None

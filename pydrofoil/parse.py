@@ -188,6 +188,16 @@ class Abstract(Declaration):
         self.definition = definition
         self.typ = typ
 
+class ConfigType(Declaration):
+    """ A type that is left open when generating the IR, its value comes from
+    the setting key of the configuration. """
+    resolved_type = None
+
+    def __init__(self, name, typ, key, sourcepos=None):
+        self.name = name
+        self.typ = typ
+        self.key = key
+
 class Register(Declaration):
     resolved_type = None
 
@@ -810,8 +820,10 @@ def globalval(p):
     else:
         return GlobalVal(p[1].value, p[3].value, p[5])
 
-@pg.production('abstract : ABSTRACT NAME EQUAL STRING COLON type')
+@pg.production('abstract : ABSTRACT NAME EQUAL STRING COLON type | ABSTRACT NAME COLON type EQUAL STRING')
 def abstract(p):
+    if p[2].gettokentype() == "COLON":
+        return ConfigType(p[1].value, p[3], eval(p[5].value))
     return Abstract(p[1].value, p[3].value, p[5])
 
 counter = 0

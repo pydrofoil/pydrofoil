@@ -617,6 +617,18 @@ class AbstractInterpreter(object):
             return BIT_VECTOR
         return None
 
+    def analyze_GlobalRead(self, op):
+        # the limits of the settings of a model are known
+        if self.codegen.config and op.resolved_type in INT_TYPES:
+            limits = self.codegen.config.limits.get(op.name)
+            if limits is not None:
+                res = Range(*limits).intersect(
+                    default_for_type(op.resolved_type)
+                )
+                if res is not None:
+                    return res
+        return self.analyze_default(op)
+
     def analyze_Operation(self, op):
         name = op.name.lstrip("@$")
         name = self._builtinname(name)

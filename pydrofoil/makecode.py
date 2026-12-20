@@ -50,6 +50,7 @@ class Codegen(specialize.FixpointSpecializer):
         specialize.FixpointSpecializer.__init__(self, entrypoints=entrypoints)
         self.declarations = []
         self.runtimeinit = []
+        self.configinit = []
         self.code = []
         self.level = 0
         self.last_enum = 0
@@ -281,6 +282,7 @@ class Codegen(specialize.FixpointSpecializer):
             should_inline if should_inline is not None else lambda name: None
         )
         self.let_values = {}
+        self.config = None  # set if the model has a runtime configuration
         # (graphs, funcs, args, kwargs) to emit at the end
         self._all_graphs = []
         self._effect_infos = None
@@ -379,6 +381,8 @@ class Codegen(specialize.FixpointSpecializer):
             "def let_init(machine):\n    "
             + "\n    ".join(self.runtimeinit or ["pass"])
         )
+        if self.config:
+            self.config.emit_code()
         res.append("\n".join(self.code))
         res.append("let_init(Machine)")
         return "\n\n".join(res)
@@ -694,8 +698,15 @@ def parse_and_make_code(
     promoted_registers=set(),
     should_inline=None,
     entrypoints=None,
+    config_schema=None,
+    fixed_config=None,
 ):
+    """ config_schema and fixed_config are only needed for models that have a
+    runtime configuration. They are strings with the JSON schema that Sail
+    generates for the model, and with the values that were already fixed when
+    the IR was generated. """
     from pydrofoil.infer import infer
+    from pydrofoil.configcode import ConfigCodegen, uses_config
 
     t1 = time.time()
     ast = parse.parser.parse(parse.lexer.lex(s))
@@ -709,6 +720,8 @@ def parse_and_make_code(
         should_inline=should_inline,
         entrypoints=entrypoints,
     )
+    if uses_config(s, ast):
+        c.config = ConfigCodegen(c, ast, config_schema, fixed_config)
     with c.emit_code_type("declarations"):
         c.emit("from rpython.rlib import jit")
         c.emit("from rpython.rlib.rbigint import rbigint")
@@ -725,11 +738,14 @@ def parse_and_make_code(
         c.emit("    _all_type_names = []")
         c.emit("    _all_functions = []")
         c.emit("    l = Lets()")
-        c.emit("    def __init__(self):")
-        c.emit(
-            "        self.l  = Machine.l; func_zinitializze_registers(self, ())"
-        )
-        c.emit("        self.g = supportcode.Globals()")
+        if c.config:
+            c.config.emit_machine_init()
+        else:
+            c.emit("    def __init__(self):")
+            c.emit(
+                "        self.l  = Machine.l; func_zinitializze_registers(self, ())"
+            )
+            c.emit("        self.g = supportcode.Globals()")
         c.emit("UninitInt = bitvector.Integer.fromint(-0xfefee)")
     ast.make_code(c)
     return c.getcode()
@@ -1448,9 +1464,9 @@ class __extend__(parse.Register):
         graph = construct_ir(self, codegen, singleblock=True)
 
         def emit_register(graph, codegen):
-            with codegen.emit_code_type("runtimeinit"), codegen.enter_scope(
-                self
-            ):
+            with codegen.emit_code_type(
+                init_code_type(self, codegen)
+            ), codegen.enter_scope(self):
                 emit_function_code(graph, self, codegen)
 
         codegen.add_graph(graph, emit_register)
@@ -1840,11 +1856,32 @@ class __extend__(parse.Files):
         codegen.emit("# %s" % (self,))
 
 
+def init_code_type(ast, codegen):
+    """ Lets and the initial values of registers are usually computed during
+    translation. If they depend on the configuration, it needs to be done when a
+    machine is created. """
+    if codegen.config and codegen.config.depends_on_config(ast.name):
+        return "configinit"
+    return "runtimeinit"
+
+
+class __extend__(parse.ConfigType):
+    def make_code(self, codegen):
+        typ = self.typ.resolve_type(codegen)
+        name = codegen.config.add_setting(self.key, typ)
+        pyname = codegen.globalnames[name].pyname
+        codegen.add_global(self.name, pyname, typ, self)
+        codegen.config.copy_limits(name, self.name)
+
+
 class __extend__(parse.Let):
     def make_code(self, codegen):
         from pydrofoil.ir import construct_ir, extract_global_value
 
-        pyname = "machine.l.%s" % self.name
+        if codegen.config and codegen.config.depends_on_config(self.name):
+            pyname = codegen.config.add_let(self.name)
+        else:
+            pyname = "machine.l.%s" % self.name
         if isinstance(self.resolved_type, types.Struct):
             read_pyname = pyname + ".copy_into(machine)"
         else:
@@ -1856,7 +1893,9 @@ class __extend__(parse.Let):
             self,
             pyname,
         )
-        with codegen.emit_code_type("runtimeinit"), codegen.enter_scope(self):
+        with codegen.emit_code_type(
+            init_code_type(self, codegen)
+        ), codegen.enter_scope(self):
             codegen.emit(
                 " # let %s : %s"
                 % (

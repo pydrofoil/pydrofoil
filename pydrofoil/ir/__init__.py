@@ -4859,13 +4859,14 @@ class LocalOptimizer(BaseOptimizer):
 
     def optimize_packed_field_cast_smallfixedbitvector(self, op):
         arg0, arg1 = self._args(op)
-        if not isinstance(arg1, FieldAccess):
-            if arg1.name == "@pack_smallfixedbitvector":
-                assert arg0.number == arg1.args[0].number
-                return arg1.args[1]
-            import pdb
-
-            pdb.set_trace()
+        if isinstance(arg1, PackPackedField):
+            return self.newcast(arg1.args[0], op.resolved_type)
+        if (
+            type(arg1) is Operation
+            and arg1.name == "@pack_smallfixedbitvector"
+        ):
+            assert arg0.number == arg1.args[0].number
+            return arg1.args[1]
 
     def optimize_packed_field_int_to_int64(self, op):
         (arg0,) = self._args(op)

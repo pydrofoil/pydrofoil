@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "base": {
+      "type": "object",
+      "properties": {
+        "name": { "description": "conf.sail:18.20-18.36", "type": "string" },
+        "offset": {
+          "description": "conf.sail:28.53-28.71",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "type": "boolean" },
+              "minItems": 64,
+              "maxItems": 64
+            },
+            {
+              "type": "object",
+              "properties": {
+                "len": { "type": "integer", "const": 64 },
+                "value": {
+                  "oneOf": [
+                    { "type": "string", "pattern": "^0x[0-9a-fA-F_]+$" },
+                    { "type": "string", "pattern": "^0b[0-1_]+$" },
+                    { "type": "string", "pattern": "^[0-9_]+$" }
+                  ]
+                }
+              },
+              "required": [ "len", "value" ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "reset": {
+          "description": "conf.sail:29.27-29.44",
+          "type": "object",
+          "properties": {
+            "len": { "type": "string", "const": "xlen" },
+            "value": {
+              "oneOf": [
+                { "type": "string", "pattern": "^0x[0-9a-fA-F_]+$" },
+                { "type": "string", "pattern": "^0b[0-1_]+$" },
+                { "type": "string", "pattern": "^[0-9_]+$" }
+              ]
+            }
+          },
+          "required": [ "len", "value" ],
+          "additionalProperties": false
+        },
+        "xlen": {
+          "anyOf": [
+            { "type": "integer", "const": 32 },
+            { "type": "integer", "const": 64 }
+          ]
+        }
+      },
+      "required": [ "name", "offset", "reset", "xlen" ]
+    },
+    "ext": {
+      "type": "object",
+      "properties": {
+        "D": {
+          "type": "object",
+          "properties": {
+            "supported": {
+              "description": "conf.sail:28.6-28.28",
+              "type": "boolean"
+            }
+          },
+          "required": [ "supported" ]
+        },
+        "V": {
+          "type": "object",
+          "properties": {
+            "support_level": {
+              "description": "conf.sail:16.22-16.48",
+              "type": "string",
+              "enum": [ "Disabled", "Full", "Integer" ]
+            },
+            "vlen_exp": { "type": "integer", "minimum": 3, "maximum": 16 }
+          },
+          "required": [ "support_level", "vlen_exp" ]
+        }
+      },
+      "required": [ "D", "V" ]
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "grain": {
+          "description": "conf.sail:17.27-17.46",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        },
+        "regions": {
+          "description": "conf.sail:19.29-19.50",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "base": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": { "type": "boolean" },
+                    "minItems": 64,
+                    "maxItems": 64
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "len": { "type": "integer", "const": 64 },
+                      "value": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^0x[0-9a-fA-F_]+$"
+                          },
+                          { "type": "string", "pattern": "^0b[0-1_]+$" },
+                          { "type": "string", "pattern": "^[0-9_]+$" }
+                        ]
+                      }
+                    },
+                    "required": [ "len", "value" ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "size": { "type": "integer" },
+              "writable": { "type": "boolean" }
+            },
+            "required": [ "base", "size", "writable" ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [ "grain", "regions" ]
+    }
+  },
+  "required": [ "base", "ext", "memory" ]
+}

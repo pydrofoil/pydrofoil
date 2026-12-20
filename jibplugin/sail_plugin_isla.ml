@@ -321,6 +321,31 @@ let remove_extern_impls cdefs =
      | _ -> true
     ) cdefs
 
+(** Models written for Sail's C++ backend give the name of a function
+   that is implemented outside of Sail only for the cpp target. We compile
+   for the c target, so these functions end up without a name and without a
+   body. Use the cpp name for them. *)
+let use_cpp_externs ast cdefs =
+  let cpp_names =
+    List.fold_left
+      (fun names def ->
+        match def with
+        | DEF_aux (DEF_val (VS_aux (VS_val_spec (_, id, (Some _ as ext)), _)), _) -> (
+            match (extern_assoc "c" ext, extern_assoc "cpp" ext) with
+            | None, Some name -> Bindings.add id name names
+            | _ -> names
+          )
+        | _ -> names
+      )
+      Bindings.empty ast.Ast_defs.defs
+  in
+  List.map
+    (function
+     | CDEF_aux (CDEF_val (id, params, ctyps, ctyp, None), annot) when Bindings.mem id cpp_names ->
+        CDEF_aux (CDEF_val (id, params, ctyps, ctyp, Some (Bindings.find id cpp_names)), annot)
+     | cdef -> cdef
+    ) cdefs
+
 (** We need to fix up calls to the list cons function, as it's handled specially by Sail->C *)
 let fix_cons cdefs =
   let all_list_ctyps = ref CTSet.empty in
@@ -355,7 +380,7 @@ let isla_target out_file { ast; effect_info; env; _ } =
   (* let ast, env = Specialize.(specialize typ_ord_specialization env ast) in *)
   let cdefs, ctx = jib_of_ast env ast effect_info in
   let cdefs, _ = Jib_optimize.remove_tuples cdefs ctx in
-  let cdefs = remove_casts cdefs |> remove_extern_impls |> fix_cons in
+  let cdefs = use_cpp_externs ast cdefs |> remove_casts |> remove_extern_impls |> fix_cons in
   let buf = Buffer.create 256 in
   Jib_ir.Flat_ir_formatter.output_defs buf cdefs;
   let out_info = Util.open_output_with_check ?directory:!opt_isla_output_dir out_file in

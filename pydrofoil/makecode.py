@@ -1369,12 +1369,34 @@ class __extend__(parse.GlobalVal):
 
             if name == "cons":
                 funcname = self.resolved_type.restype.pyname
+            elif (
+                isinstance(typ.restype, types.Struct)
+                and typ.restype.tuplestruct
+            ):
+                funcname = self._make_tuple_wrapper(codegen, typ, funcname)
             codegen.add_global(self.name, funcname, typ, self)
             codegen.builtin_names[self.name] = name
         else:
             # a sail function, invent the name now
             pyname = "func_" + self.name
             codegen.add_global(self.name, pyname, typ, self)
+
+
+    def _make_tuple_wrapper(self, codegen, typ, funcname):
+        # the support code returns an RPython tuple, which the wrapper
+        # turns into an instance of the struct that sail uses for the tuple
+        pyname = "extern_" + self.name
+        args = ", ".join(["a%s" % i for i in range(len(typ.argument_list))])
+        restyp = typ.restype
+        structname = codegen.namedtypes[restyp.name].pyname
+        codegen.emit("@objectmodel.try_inline")
+        with codegen.emit_indent("def %s(machine, %s):" % (pyname, args)):
+            codegen.emit("res = %s(machine, %s)" % (funcname, args))
+            fields = ", ".join(
+                ["res[%s]" % i for i in range(len(restyp.names))]
+            )
+            codegen.emit("return %s(%s)" % (structname, fields))
+        return pyname
 
 
 class __extend__(parse.Abstract):

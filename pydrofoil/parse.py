@@ -624,6 +624,25 @@ class Cast(Expression):
             self.resolved_type,
         )
 
+class Slice(Expression):
+    """ width bits of the bitvector expr, the lowest one is bit start """
+    def __init__(self, expr, width, start, resolved_type=None):
+        self.expr = expr
+        self.width = width
+        self.start = start
+        self.resolved_type = resolved_type
+
+    def find_used_vars(self):
+        return self.expr.find_used_vars()
+
+    def replace_var(self, var, expr):
+        return Slice(
+            self.expr.replace_var(var, expr),
+            self.width,
+            self.start,
+            self.resolved_type,
+        )
+
 class RefOf(Expression):
     def __init__(self, expr):
         self.expr = expr
@@ -946,6 +965,12 @@ def expr(p):
         elif p[1].gettokentype() == "AS":
             return Cast(p[0], p[2].value)
     assert 0
+
+@pg.production('expr : NAME COLON COLON LT NUMBER GT LPAREN expr COMMA NUMBER RPAREN')
+def slice_expr(p):
+    # @slice::<width>(expr, start)
+    assert p[0].value == "@slice"
+    return Slice(p[7], int(p[4].value), int(p[9].value))
 
 @pg.production('uint64c : NAME LPAREN NUMBER RPAREN')
 def uint64c(p):

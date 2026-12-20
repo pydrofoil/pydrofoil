@@ -400,6 +400,14 @@ class SSABuilder(object):
                     if name == "$zsail_assert":
                         # newer isla-sail versions mark asserts as extern calls
                         name = "zsail_assert"
+                    elif name == "@bvor":
+                        # used by Sail to construct vector literals of bits,
+                        # only for up to 64 bits
+                        for arg in args:
+                            assert isinstance(
+                                arg.resolved_type, types.SmallFixedBitVector
+                            )
+                        name = "@or_vec_bv_bv"
                     ssaop = Operation(
                         name,
                         args,
@@ -652,6 +660,8 @@ class SSABuilder(object):
             arg = self._get_arg(parseval.expr)
             ssaop = UnionCast(parseval.variant, [arg], parseval.resolved_type)
             return self._addop(ssaop)
+        elif isinstance(parseval, parse.Slice):
+            return self._build_slice(parseval)
         elif isinstance(parseval, parse.RefOf):
             arg = self._get_arg(parseval.expr)
             assert isinstance(arg, GlobalRead)
@@ -668,6 +678,33 @@ class SSABuilder(object):
         else:
             assert isinstance(parseval, parse.Unit)
             return UnitConstant.UNIT
+
+    def _build_slice(self, parseval):
+        arg = self._get_arg(parseval.expr)
+        restyp = parseval.resolved_type
+        if arg.resolved_type is restyp:
+            assert parseval.start == 0
+            return arg
+        high = MachineIntConstant(parseval.start + parseval.width - 1)
+        low = MachineIntConstant(parseval.start)
+        if isinstance(arg.resolved_type, types.SmallFixedBitVector):
+            return self._addop(
+                Operation("@vector_subrange_fixed_bv_i_i", [arg, high, low], restyp)
+            )
+        if arg.resolved_type is not types.GenericBitVector():
+            arg = self._addop(Cast(arg, types.GenericBitVector()))
+        if isinstance(restyp, types.SmallFixedBitVector):
+            return self._addop(
+                Operation(
+                    "@vector_subrange_o_i_i_unwrapped_res", [arg, high, low], restyp
+                )
+            )
+        res = self._addop(
+            Operation(
+                "@vector_subrange_o_i_i", [arg, high, low], types.GenericBitVector()
+            )
+        )
+        return self._addop(Cast(res, restyp))
 
     def _build_condition(self, condition, sourcepos):
         if isinstance(condition, parse.Comparison):

@@ -311,6 +311,26 @@ fn zExceptionSyndrome(zexceptype) {
 }
 """))
 
+def test_slice():
+    res = parser.parse(lexer.lex("""
+fn zf(zx) {
+  zz40 : %bv1 `1;
+  zz40 = @slice::<1>(@slice::<3>(zx.zbits, 0), 2) `2;
+  return = zg(@slice::<2>(zx.zbits, 3), zz40) `3;
+  end;
+}
+"""))
+    decl, assign, ret, end = res.declarations[0].body
+    outer = assign.value
+    assert isinstance(outer, Slice)
+    assert (outer.width, outer.start) == (1, 2)
+    inner = outer.expr
+    assert isinstance(inner, Slice)
+    assert (inner.width, inner.start) == (3, 0)
+    assert isinstance(inner.expr, FieldAccess)
+    assert (ret.args[0].width, ret.args[0].start) == (2, 3)
+    assert outer.find_used_vars() == {"zx"}
+
 def test_uint64c():
 
     res = parser.parse(lexer.lex("""

@@ -324,8 +324,14 @@ let remove_extern_impls cdefs =
 (** Models written for Sail's C++ backend give the name of a function
    that is implemented outside of Sail only for the cpp target. We compile
    for the c target, so these functions end up without a name and without a
-   body. Use the cpp name for them. *)
+   body. Use the cpp name for them. Functions that have a body in Sail (eg
+   the callbacks of sail-riscv, which are empty) stay as they are. *)
 let use_cpp_externs ast cdefs =
+  let defined =
+    List.fold_left
+      (fun ids -> function CDEF_aux (CDEF_fundef (id, _, _, _), _) -> IdSet.add id ids | _ -> ids)
+      IdSet.empty cdefs
+  in
   let cpp_names =
     List.fold_left
       (fun names def ->
@@ -341,7 +347,8 @@ let use_cpp_externs ast cdefs =
   in
   List.map
     (function
-     | CDEF_aux (CDEF_val (id, params, ctyps, ctyp, None), annot) when Bindings.mem id cpp_names ->
+     | CDEF_aux (CDEF_val (id, params, ctyps, ctyp, None), annot)
+       when Bindings.mem id cpp_names && not (IdSet.mem id defined) ->
         CDEF_aux (CDEF_val (id, params, ctyps, ctyp, Some (Bindings.find id cpp_names)), annot)
      | cdef -> cdef
     ) cdefs

@@ -34,6 +34,12 @@ let indirect : int = add_offset(100)
 // and one that doesn't
 let fixed_value : bits(16) = 0x1234
 
+// a let whose code has several blocks
+let offset_sign : bits(8) = if (config base.small_offset : int) >= 0 then 0x01 else 0xFF
+
+val get_offset_sign : unit -> bits(8)
+function get_offset_sign() = offset_sign
+
 register PC : bits(xlen)
 register vr1 : bits(vlen)
 register count : int = indirect

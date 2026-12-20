@@ -383,6 +383,7 @@ regen-config-test: jibplugin/plugin.cmxs ## Build the IR of the test model with 
 	cd pydrofoil/test/config && isla-sail --strict-var -O --Oconstant-fold \
 		--isla-preserve step --isla-preserve get_default --isla-preserve get_grain_plus_one \
 		--isla-preserve region_level --isla-preserve vr1_length --isla-preserve get_count \
+		--isla-preserve get_offset_sign \
 		--config fixed.json --output-schema schema.json conf.sail -o conf && rm -f sail_smt_cache
 
 jibplugin/plugin.cmxs: sail/_opam/bin/sail $(wildcard jibplugin/*.ml) ## Build the Sail plugin that generates JIB IR

@@ -7,7 +7,7 @@
       "properties": {
         "name": { "description": "conf.sail:24.20-24.36", "type": "string" },
         "offset": {
-          "description": "conf.sail:54.53-54.71",
+          "description": "conf.sail:60.53-60.71",
           "type": "object",
           "properties": {
             "len": { "type": "string", "const": "xlen" },
@@ -23,7 +23,7 @@
           "additionalProperties": false
         },
         "reset": {
-          "description": "conf.sail:55.27-55.44",
+          "description": "conf.sail:61.27-61.44",
           "type": "object",
           "properties": {
             "len": { "type": "string", "const": "xlen" },
@@ -39,8 +39,10 @@
           "additionalProperties": false
         },
         "small_offset": {
-          "description": "conf.sail:29.30-29.54",
-          "type": "integer"
+          "allOf": [
+            { "description": "conf.sail:29.30-29.54", "type": "integer" },
+            { "description": "conf.sail:38.32-38.56", "type": "integer" }
+          ]
         },
         "xlen": {
           "anyOf": [
@@ -58,7 +60,7 @@
           "type": "object",
           "properties": {
             "supported": {
-              "description": "conf.sail:54.6-54.28",
+              "description": "conf.sail:60.6-60.28",
               "type": "boolean"
             }
           },

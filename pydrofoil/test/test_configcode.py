@@ -37,6 +37,7 @@ def make_code():
         entrypoints=[
             "zstep", "zget_default", "zget_grain_plus_one", "zregion_level",
             "zvr1_length", "zget_count", "zinitializze_registers",
+            "zget_offset_sign",
         ],
         config_schema=read("schema.json"),
         fixed_config=read("fixed.json"),
@@ -101,6 +102,14 @@ def test_functions(out):
     assert level(4096) == 1
     assert level(0x4000) == 0  # the second region isn't writable
     assert level(0x4002) == -1
+
+
+def test_let_with_several_blocks(out):
+    # the code that computes the let has a branch
+    machine = out.Machine(out.load_config(GOOD))
+    assert out.func_zget_offset_sign(machine, ()) == r_uint(0xFF)
+    machine = out.Machine(out.load_config(OTHER))
+    assert out.func_zget_offset_sign(machine, ()) == r_uint(0x01)
 
 
 def test_step(out):

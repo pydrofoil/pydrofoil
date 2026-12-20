@@ -527,7 +527,10 @@ class CodeEmitter(object):
         self._emit_jump(next.falsetarget)
 
     def emit_next_JustStop(self, next):
-        pass
+        # the end of the code of a let or of the initial value of a register.
+        # if there are several blocks, leave the while loop
+        if len(self.blocks) > 1:
+            self.codegen.emit("break")
 
     def emit_next_default(self, next):
         import pdb

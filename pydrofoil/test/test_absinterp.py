@@ -1874,9 +1874,45 @@ def test_with_loop():
     block3.next = Goto(block1, None)
     graph = Graph("zreverse_bits_in_byte", [zxs], block0, True)
     values = analyze(graph, fakecodegen)
-    assert values[block1][i2] == MACHINEINT
-    assert values[block3][i2] == Range(MININT, 7)
+    # the loop counter never gets smaller than its start value
+    assert values[block1][i2] == Range(0, MAXINT)
+    assert values[block3][i2] == Range(0, 7)
+    assert values[block3][i7] == Range(1, 8)
     assert values[block2][i2] == Range(8, MAXINT)
+    # values of the loop body don't come back into the loop header
+    assert i7 not in values[block1]
+
+
+def test_loop_counter_guess_rejected():
+    # i = 0; while i > -10: i = i - 1. the guess that i stays >= 0 is wrong
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    block0.next = Goto(block1, None)
+    i2 = block1.emit_phi(
+        [block0, block3], [MachineIntConstant(0), None], MachineInt()
+    )
+    i3 = block1.emit(
+        Operation, "@gt", [i2, MachineIntConstant(-10)], Bool(), None, None
+    )
+    block1.next = ConditionalGoto(i3, block3, block2, None)
+    block2.next = Return(i2, None)
+    i7 = block3.emit(
+        Operation,
+        "@isub",
+        [i2, MachineIntConstant(1)],
+        MachineInt(),
+        None,
+        None,
+    )
+    i2.prevvalues[1] = i7
+    block3.next = Goto(block1, None)
+    graph = Graph("zcount_down", [], block0, True)
+    values = analyze(graph, fakecodegen)
+    assert values[block1][i2] == MACHINEINT
+    assert values[block3][i2] == Range(-9, MAXINT)
+    assert values[block2][i2] == Range(MININT, -10)
 
 
 def test_pack_unpack():

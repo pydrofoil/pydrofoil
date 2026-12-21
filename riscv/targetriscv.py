@@ -1,100 +1,123 @@
+""" The sail-riscv model with a runtime configuration (release 0.17 and later).
+"""
+
+import os
 import sys
 
 sys.setrecursionlimit(2 ** 31 - 1)
 
-from pydrofoil.makecode import *
+thisdir = os.path.dirname(os.path.abspath(__file__))
+configdir = os.path.join(thisdir, "config")
 
-import os
+SUPPORT_CODE = "from riscv import supportcoderiscv as supportcode"
 
-thisdir = os.path.dirname(__file__)
+PROMOTED_REGISTERS = {"zPC", "znextPC", "zcur_privilege"}
 
-riscvirs = [
-    os.path.join(thisdir, "riscv_model_RV32.ir"),
-    os.path.join(thisdir, "riscv_model_RV64.ir"),
-]
-outriscvpys = [
-    os.path.join(thisdir, "generated/outriscv32.py"),
-    os.path.join(thisdir, "generated/outriscv.py"),
-]
+ENTRYPOINTS = """
+ztry_step
+ztick_clock
+zinit_model
+zinit_boot_requirements
+zset_pc_reset_address
+zenable_htif
+zconfig_is_valid
+zgenerate_dts
+zext_decode
+zext_decode_compressed
+zassembly_forwards
+""".split()
+
+
+# The memory access functions of Sail's concurrency interface. They have only
+# one caller each, read_ram and write_ram, and inlining them there lets the
+# optimizer see that the bytes of a memory access are put back together right
+# after splitting them up.
+INLINE = {"zsail_mem_read", "zsail_mem_write"}
 
 
 def should_inline(name):
-    if "zextensionEnabled" in name:
+    if name in INLINE:
         return True
-    if "zmatch_TLB_Entry" in name:
-        return True
-    if "zsail_mem_read" in name:
-        return True
-    if "zsail_mem_write" in name:
-        return True
-    if "request_is_exclusive" in name:
-        return True
+    return None
+
+
+def read(*path):
+    with open(os.path.join(thisdir, *path)) as f:
+        return f.read()
+
+
+def default_config(rv64=True):
+    """ The configuration sail-riscv's emulator uses by default (with --rv32
+    for RV32). """
+    if rv64:
+        return read("config", "rv64d_v256_e64.json")
+    return read("config", "rv32d_v256_e64.json")
+
+
+def irfile(rv64):
+    return os.path.join(thisdir, "riscv_model_%s.ir" % width(rv64))
+
+
+def outfile(rv64):
+    return os.path.join(thisdir, "generated", outmodule(rv64) + ".py")
+
+
+def width(rv64):
+    return "RV64" if rv64 else "RV32"
+
+
+def outmodule(rv64):
+    return "outriscv" if rv64 else "outriscv32"
 
 
 def _make_code(rv64=True):
-    print "making python code"
-    with open(riscvirs[rv64], "rb") as f:
+    from pydrofoil.makecode import parse_and_make_code
+
+    with open(irfile(rv64), "rb") as f:
         s = f.read()
-    support_code = "from riscv import supportcoderiscv as supportcode"
-    entrypoints = "ztick_clock ztick_platform zinit_model zstep zext_decode zencdec_forwards zencdec_compressed_backwards".split()
     res = parse_and_make_code(
         s,
-        support_code,
-        {
-            "zPC",
-            "znextPC",
-            "zMisa_chunk_0",
-            "zcur_privilege",
-            "zMstatus_chunk_0",
-        },
-        entrypoints=entrypoints,
+        SUPPORT_CODE,
+        PROMOTED_REGISTERS,
+        entrypoints=ENTRYPOINTS,
         should_inline=should_inline,
+        config_schema=read("config", "schema_%s.json" % width(rv64)),
+        fixed_config=read("config", "fixed_%s.json" % width(rv64)),
+        # the support code uses it to show the instructions in JIT traces
+        keep_instr_announce=True,
     )
-    with open(outriscvpys[rv64], "w") as f:
+    with open(outfile(rv64), "w") as f:
         f.write(res)
+
+
+def load_code(rv64=True):
     if rv64:
-        from riscv.generated import outriscv
+        from riscv.generated import outriscv as outriscv
     else:
         from riscv.generated import outriscv32 as outriscv
     return outriscv
 
 
 def make_code(rv64=True):
-    from riscv import supportcoderiscv
-
-    outriscv = _make_code(rv64)
-    return supportcoderiscv.get_main(outriscv, rv64)
-
-
-def make_code_combined():
-    from riscv import supportcoderiscv
-
-    mod64 = _make_code(True)
-    machinecls64 = supportcoderiscv.get_main(mod64, True)._machinecls
-    mod32 = _make_code(False)
-    machinecls32 = supportcoderiscv.get_main(mod32, False)._machinecls
-
-    def bound_main(argv):
-        return supportcoderiscv.main(argv, machinecls64, machinecls32)
-
-    return bound_main
+    _make_code(rv64)
+    return load_code(rv64)
 
 
 def target(*args):
-    import py
+    from riscv import supportcoderiscv
 
-    main = make_code_combined()
+    models = []
+    for rv64 in (True, False):
+        if os.environ.get("RISCV_REUSE_CODE"):
+            # for working on the support code: use the existing generated code
+            outriscv = load_code(rv64)
+        else:
+            outriscv = make_code(rv64)
+        models.append((outriscv, default_config(rv64)))
     print "translating to C!"
-    return main
+    return supportcoderiscv.get_main(models[0], models[1]), None
 
 
 if __name__ == "__main__":
-    import sys
-
-    try:
-        target()(sys.argv)
-    except:
-        import pdb
-
-        pdb.xpm()
-        raise
+    _make_code(True)
+    _make_code(False)

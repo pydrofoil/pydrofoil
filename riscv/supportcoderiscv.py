@@ -1,985 +1,687 @@
+""" Support code for the sail-riscv model with a runtime configuration (release
+0.17 and later). The functions here implement what the C++ emulator of
+sail-riscv implements outside of Sail. """
+
 import os
 
 from pydrofoil.supportcode import *
-from pydrofoil.supportcode import _platform_read_mem_slowpath, _platform_write_mem_slowpath
-from pydrofoil.bitvector import Integer
-from pydrofoil import elf
-from pydrofoil import mem as mem_mod
+from pydrofoil.supportcode import Globals as BaseGlobals
+from pydrofoil.supportcode import _platform_write_mem_slowpath
+from pydrofoil.supportcode import _platform_read_mem_slowpath
+from pydrofoil import configsupport, elf, jsonparser, softfloat
 
-from rpython.rlib.nonconst import NonConstant
-from rpython.rlib.objectmodel import we_are_translated, always_inline, specialize
-from rpython.rlib.jit import JitDriver, promote
-from rpython.rlib.rarithmetic import r_uint, intmask, ovfcheck
-from rpython.rlib.rrandom import Random
-from rpython.rlib import jit
+from rpython.rlib import objectmodel, jit
 from rpython.rlib import debug as rdebug
-from rpython.rlib import rsignal
-
-import time
-
-class ExitNow(Exception):
-    pass
-
-VERSION = "0.0.1-alpha0"
-
-with open(os.path.join(os.path.dirname(__file__), "riscv_model_version")) as f:
-    SAIL_RISCV_VERSION = f.read().strip()
+from rpython.rlib.rarithmetic import r_uint, intmask
+from rpython.rlib.rrandom import Random
 
 
-@unwrap("o o o i o")
-def write_mem(machine, write_kind, addr_size, addr, n, data):
-    assert addr_size in (64, 32)
-    assert data.size() == n * 8
-    mem = jit.promote(machine.g).mem
-    addr = addr.touint()
-    if n == 1 or n == 2 or n == 4 or n == 8:
-        mem.write(addr, n, data.touint())
-    else:
-        _platform_write_mem_slowpath(machine, mem, write_kind, addr, n, data)
-    return True
-
-@unwrap("o o o i o")
-def write_mem_exclusive(machine, write_kind, addr_size, addr, n, data):
-    assert addr_size in (64, 32)
-    assert data.size() == n * 8
-    mem = jit.promote(machine.g).mem
-    addr = addr.touint()
-    if n == 1 or n == 2 or n == 4 or n == 8:
-        mem.write(addr, n, data.touint())
-    else:
-        _platform_write_mem_slowpath(machine, mem, write_kind, addr, n, data)
-    return True
-
-
-@always_inline
-@unwrap("o o o i")
-def platform_read_mem(machine, read_kind, addr_size, addr, n):
-    assert n <= 8
-    addr = addr.touint()
-    res = jit.promote(machine.g).mem.read(addr, n)
-    return bitvector.SmallBitVector(n*8, res) # breaking abstracting a bit, but much more efficient
-
-def platform_read_mem_o_i_bv_i(machine, read_kind, addr_size, addr, n):
-    return jit.promote(machine.g).mem.read(addr, n)
-
-@always_inline
-def platform_write_mem(machine, write_kind, addr_size, addr, n, data):
-    n = n.toint()
-    assert n <= 8
-    assert addr_size == 64
-    assert data.size() == n * 8
-    jit.promote(machine.g).mem.write(addr.touint(), n, data.touint())
-    return True
-
-# rough memory layout:
-# | rom | clint | .... | ram <htif inside> ram
-
-@jit.not_in_trace
-def _observe_addr_range(machine, addr, width, ranges):
-    index = _find_index(ranges, addr, width)
-    jit.promote(machine.g)._mem_addr_range_next = index
-
-@jit.elidable
-def _get_likely_addr_range(g, ranges):
-    # not really at all elidable, but it does not matter. the result is only
-    # used to produce some guards
-    return g._mem_addr_range_next
-
-def _find_index(ranges, addr, width):
-    for index, (start, stop) in enumerate(ranges):
-        if start <= addr and addr + width < stop:
-            return index
-    return -1
-
-@specialize.argtype(0)
-def promote_addr_region(machine, addr, width, executable_flag):
-    g = jit.promote(machine.g)
-    addr = intmask(addr)
-    jit.jit_debug("promote_addr_region", width, executable_flag, jit.isconstant(width))
-    if not jit.we_are_jitted() or not jit.isconstant(width):
-        return
-    if executable_flag:
-        jit.promote(addr)
-        jit.jit_debug("ram ifetch", intmask(addr))
-        mem = jit.promote(machine.g).mem
-        # read and ignore the result, the JIT will do the rest
-        res = mem.read(r_uint(addr), width, executable_flag=True)
-        return
-    jit.promote(width)
-    _observe_addr_range(machine, addr, width, g._mem_ranges)
-    range_index = _get_likely_addr_range(g, g._mem_ranges)
-    if range_index < 0 or width > 8:
-        return
-    # the next line produces two guards
-    if g._mem_ranges[range_index][0] <= addr and addr < g._mem_ranges[range_index][1] - width:
-        if width == 1:
-            mask = 0
-        elif width == 2:
-            mask = 0b1
-        elif width == 4:
-            mask = 0b11
-        elif width == 8:
-            mask = 0b111
-        else:
-            return
-        jit.promote(addr & ((r_uint(1)<<63) | mask) == 0)
-    return
-
-class Globals(object):
+class Globals(BaseGlobals):
+    # set once from the configuration, at startup
     _immutable_fields_ = [
-        'config_print_platform?', 'config_print_mem_access?',
-        'config_print_reg?', 'config_print_instr?', 'config_print_rvfi?',
-        'rv_clint_base?', 'rv_clint_size?', 'rv_htif_tohost?',
-        'rv_rom_base?', 'rv_rom_size?', 'mem?',
-        'rv_ram_base?', 'rv_ram_size?',
-        'rv_enable_dirty_update?', 'rv_enable_misaligned?',
-        'rv_insns_per_tick?',
-        '_mem_ranges?[*]',
-        'rv64'
+        "reservation_set_addr_mask?", "reservation_require_exact_addr?",
+        "reservation_invalidate_on_same_hart_store?",
+        "instructions_per_tick?", "max_time_to_wait?",
     ]
 
-    def __init__(self, rv64=True):
-        self.rv64 = rv64
-        self._mem_addr_range_next = -1
-        self.mem = None
-        self.rv_enable_pmp                  = False
-        self.rv_enable_zfinx                = False
-        self.rv_enable_rvc                  = True
-        self.rv_enable_next                 = False
-        self.rv_enable_writable_misa        = True
-        self.rv_enable_fdext                = True
-        self.rv_enable_dirty_update         = False
-        self.rv_enable_misaligned           = False
-        self.rv_enable_vext                 = True
-        self.rv_enable_bext                 = True
-        self.rv_enable_svinval              = True
-        self.rv_enable_zicboz               = True
-        self.rv_enable_zicbom               = True
-        self.rv_enable_zcb                  = True
-        self.rv_enable_writable_fiom        = True
-        self.rv_mtval_has_illegal_inst_bits = False
-
-        self.rv_ram_base = r_uint(0x80000000)
-        self.rv_ram_size = r_uint(0x4000000)
-
-        self.rv_rom_base = r_uint(0x1000)
-        self.rv_rom_size = r_uint(0x100)
-        self.rv_cache_block_size_exp = 6
-        self.rv_writable_hpm_counters = r_uint(0xFFFFFFFF)
-
+    def __init__(self):
+        BaseGlobals.__init__(self)
         self.random = Random(1)
-
-        self.rv_clint_base = r_uint(0x2000000)
-        self.rv_clint_size = r_uint(0xc0000)
-
-        self.rv_htif_tohost = r_uint(0x80001000)
-        self.rv_insns_per_tick = 100
-
-        self.dtb = None
-
         self.term_fd = 1
-
+        self.enable_experimental_extensions = False
+        # load reservations, see c_emulator/riscv_model_impl.cpp
+        self.reservation_addr = r_uint(0)
         self.reservation = r_uint(0)
         self.reservation_valid = False
-
+        self.reservation_set_addr_mask = ~r_uint(7)
+        self.reservation_require_exact_addr = False
+        self.reservation_invalidate_on_same_hart_store = False
+        # how the main loop drives the model
+        self.instructions_per_tick = 1
+        self.max_time_to_wait = 1
+        # for the names of the instructions in JIT traces
+        self.last_instbits = None
         self.dump_dict = {}
 
-        self.config_print_instr = True
-        self.config_print_reg = True
-        self.config_print_mem_access = True
-        self.config_print_platform = True
-        self.config_print_rvfi = False
-
-        self.cpu_hz = 1000000000 # 1 GHz
-
-    def _init_ranges(self):
-        self._mem_ranges = [
-            (intmask(self.rv_rom_base), intmask(self.rv_rom_base + self.rv_rom_size)),
-            (intmask(self.rv_clint_base), intmask(self.rv_clint_base + self.rv_clint_size)),
-            (intmask(self.rv_ram_base), intmask(self.rv_htif_tohost)),
-            (intmask(self.rv_htif_tohost), intmask(self.rv_htif_tohost + 16)),
-            (intmask(self.rv_htif_tohost + 16), intmask(self.rv_ram_base + self.rv_ram_size)),
-        ]
-        for a, b in self._mem_ranges:
-            assert b >= 8
-
-    def _create_dtb(self):
-        from pydrofoil.dtb import DeviceTree
-        if self.rv64:
-            isa_spec = b"rv64imac"
-            mmu_spec = b"sv39"
-        else:
-            isa_spec = b"rv32imac"
-            mmu_spec = b"sv32"
-        d = DeviceTree()
-        with d.begin_node(b""):
-            d.add_property_u32(b"#address-cells", 2)
-            d.add_property_u32(b"#size-cells", 2)
-            d.add_property(b"compatible", b"ucbbar,spike-bare-dev")
-            d.add_property(b"model", b"ucbbar,spike-bare")
-            with d.begin_node(b"cpus"):
-                d.add_property_u32(b"#address-cells", 1)
-                d.add_property_u32(b"#size-cells", 0)
-                d.add_property_u32(b"timebase-frequency", self.cpu_hz // self.rv_insns_per_tick)
-                with d.begin_node(b"cpu@0"):
-                    d.add_property(b"device_type", b"cpu")
-                    d.add_property_u32(b"reg", 0)
-                    d.add_property(b"status", b"okay")
-                    d.add_property(b"compatible", b"riscv")
-                    d.add_property(b"riscv,isa", isa_spec)
-                    d.add_property(b"mmu-type", b"riscv," + mmu_spec)
-                    d.add_property_u32(b"clock-frequency", self.cpu_hz)
-                    with d.begin_node_with_handle(b"interrupt-controller") as CPU0_intc:
-                        d.add_property_u32(b"#interrupt-cells", 1)
-                        d.add_property_empty(b"interrupt-controller")
-                        d.add_property(b"compatible", b"riscv,cpu-intc")
-            with d.begin_node(b"memory@%x" % (self.rv_ram_base, )):
-                d.add_property(b"device_type", b"memory")
-                d.add_property_u64_list(b"reg", [self.rv_ram_base, self.rv_ram_size])
-            with d.begin_node(b"soc"):
-                d.add_property_u32(b"#address-cells", 2)
-                d.add_property_u32(b"#size-cells", 2)
-                d.add_property_list(b"compatible", [b"ucbbar,spike-bare-soc", b"simple-bus"])
-                d.add_property_empty(b"ranges")
-                with d.begin_node("clint@%x" % (self.rv_clint_base, )):
-                    d.add_property(b"compatible", b"riscv,clint0")
-                    d.add_property_u32_list(b"interrupts-extended", [CPU0_intc, 3, CPU0_intc, 7])
-                    d.add_property_u64_list(b"reg", [self.rv_clint_base, self.rv_clint_size])
-            with d.begin_node("htif"):
-                d.add_property(b"compatible", b"ucb,htif0")
-        self.dtb = d.to_binary()
+    def init_from_json(self, json):
+        """ Read the settings that the C++ emulator reads itself. """
+        lookup = configsupport.lookup
+        to_int = configsupport.to_machineint
+        size_exp = to_int(lookup(
+            json, ["platform", "reservation", "reservation_set_size_exp"]
+        ))
+        self.reservation_set_addr_mask = ~((r_uint(1) << size_exp) - 1)
+        self.reservation_require_exact_addr = lookup(
+            json,
+            ["platform", "reservation", "require_exact_reservation_addr"],
+        ).value_bool()
+        self.reservation_invalidate_on_same_hart_store = lookup(
+            json, ["platform", "reservation", "invalidate_on_same_hart_store"]
+        ).value_bool()
+        self.instructions_per_tick = to_int(lookup(
+            json, ["platform", "instructions_per_tick"]
+        ))
+        self.max_time_to_wait = to_int(lookup(
+            json, ["platform", "max_time_to_wait"]
+        ))
 
 
-DEFAULT_RSTVEC = 0x00001000
-
-def rv_16_random_bits(machine):
-    # pseudo-random for determinism for now
-    return r_uint(machine.g.random.genrand32()) & r_uint(0xffff)
+# memory
 
 
-# C externs
-
-def sys_enable_rvc(machine, _):
-    return machine.g.rv_enable_rvc
-
-def sys_enable_next(machine, _):
-    return machine.g.rv_enable_next
-
-def sys_enable_fdext(machine, _):
-    return machine.g.rv_enable_fdext
-
-def sys_enable_zfinx(machine, _):
-    return machine.g.rv_enable_zfinx
-
-def sys_enable_writable_misa(machine, _):
-    return machine.g.rv_enable_writable_misa
-
-def sys_enable_bext(machine, _):
-    return machine.g.rv_enable_bext
-
-def sys_enable_svinval(machine, _):
-    return machine.g.rv_enable_svinval
-
-def sys_enable_zcb(machine, _):
-    return machine.g.rv_enable_svinval
-
-def sys_enable_zicboz(machine, _):
-    return machine.g.rv_enable_zicboz
-
-def sys_enable_zicbom(machine, _):
-    return machine.g.rv_enable_zicbom
-
-def sys_writable_hpm_counters(machine, _):
-    return machine.g.rv_writable_hpm_counters
-
-def plat_enable_dirty_update(machine, _):
-    return machine.g.rv_enable_dirty_update
-
-def plat_enable_misaligned_access(machine, _):
-    return machine.g.rv_enable_misaligned
-
-def plat_mtval_has_illegal_inst_bits(machine, _):
-    return machine.g.rv_mtval_has_illegal_inst_bits
-
-def plat_enable_pmp(machine, _):
-    return machine.g.rv_enable_pmp
-
-def plat_ram_base(machine, _):
-    return machine.g.rv_ram_base
-
-def plat_ram_size(machine, _):
-    return machine.g.rv_ram_size
-
-def plat_rom_base(machine, _):
-    return machine.g.rv_rom_base
-
-def plat_rom_size(machine, _):
-    return machine.g.rv_rom_size
-
-def plat_cache_block_size_exp(machine, _):
-    return machine.g.rv_cache_block_size_exp
-
-def sys_enable_vext(machine, _):
-    return machine.g.rv_enable_vext
-
-def sys_enable_writable_fiom(machine, _):
-    return machine.g.rv_enable_writable_fiom
-
-def sys_pmp_count(machine, _):
-    return 0 # XXX
-def sys_pmp_grain(machine, _):
-    return 0 # XXX
-
-def plat_uart_base(machine, _):
-    return 0x10000000 # XXX make configurable or something
-def plat_uart_size(machine, _):
-    return 0x100
+@unwrap("o o o i o")
+def write_mem(machine, req, addr_size, addr, n, data):
+    return _write_mem(machine, req, addr_size, addr, n, data)
 
 
-
-# Provides entropy for the scalar cryptography extension.
-def plat_get_16_random_bits(machine, _):
-    return rv_16_random_bits(machine)
-
-def plat_clint_base(machine, _):
-    return machine.g.rv_clint_base
-
-def plat_clint_size(machine, _):
-    return machine.g.rv_clint_size
+@unwrap("o o o i o")
+def write_mem_exclusive(machine, req, addr_size, addr, n, data):
+    return _write_mem(machine, req, addr_size, addr, n, data)
 
 
-def load_reservation(machine, addr):
-    machine.g.reservation = addr
-    machine.g.reservation_valid = True
-    #print "reservation <- 0x%x" % (addr, )
-    return ()
-
-def speculate_conditional(machine, _):
+def _write_mem(machine, req, addr_size, addr, n, data):
+    assert addr_size in (64, 32)
+    mem = jit.promote(machine.g).mem
+    addr = addr.touint()
+    if n == 1 or n == 2 or n == 4 or n == 8:
+        mem.write(addr, n, data.touint())
+    else:
+        _platform_write_mem_slowpath(machine, mem, req, addr, n, data)
+    g = machine.g
+    if g.reservation_invalidate_on_same_hart_store and _match_reservation(
+        g, addr
+    ):
+        g.reservation_valid = False
     return True
 
-@specialize.argtype(0)
-def check_mask(machine):
-    return r_uint(0x00000000FFFFFFFF) if is_32bit_model(machine) else r_uint(0xffffffffffffffff)
+
+
+@unwrap("o o o i")
+def read_mem_ifetch(machine, read_kind, addr_size, addr, n):
+    """ Like the general one, but the fetched bits are promoted, so that the
+    JIT can decode the instruction while tracing. """
+    assert addr_size in (64, 32)
+    mem = jit.promote(machine.g).mem
+    addr = addr.touint()
+    if n == 1 or n == 2 or n == 4 or n == 8:
+        res = jit.promote(mem.read(addr, n, executable_flag=True))
+        return bitvector.SmallBitVector(n * 8, res)
+    else:
+        return _platform_read_mem_slowpath(machine, mem, read_kind, addr, n)
+
+
+# load reservations
+
+
+def load_reservation(machine, addr, width):
+    g = machine.g
+    g.reservation_addr = addr
+    g.reservation = addr & g.reservation_set_addr_mask
+    g.reservation_valid = True
+    return ()
+
+
+def _match_reservation(g, addr):
+    if not g.reservation_valid:
+        return False
+    if g.reservation_require_exact_addr:
+        return addr == g.reservation_addr
+    mask = g.reservation_set_addr_mask
+    return (g.reservation & mask) == (addr & mask)
+
 
 def match_reservation(machine, addr):
-    mask = check_mask(machine)
-    ret = machine.g.reservation_valid and (machine.g.reservation & mask) == (addr & mask)
-    return ret
+    return _match_reservation(machine.g, addr)
+
 
 def cancel_reservation(machine, _):
     machine.g.reservation_valid = False
     return ()
 
-def plat_term_write(machine, s):
-    import os
-    os.write(machine.g.term_fd, chr(s & 0xff))
+
+def valid_reservation(machine, _):
+    return machine.g.reservation_valid
+
+
+# platform
+
+
+def plat_term_write(machine, c):
+    os.write(machine.g.term_fd, chr(intmask(c)))
     return ()
 
-def plat_insns_per_tick(machine, _):
-    pass
 
-def plat_htif_tohost(machine, _):
-    return machine.g.rv_htif_tohost
+def plat_get_16_random_bits(machine, _):
+    # pseudo-random, for determinism
+    return r_uint(machine.g.random.genrand32()) & r_uint(0xFFFF)
 
-def memea(len, n):
+
+def sys_enable_experimental_extensions(machine, _):
+    return machine.g.enable_experimental_extensions
+
+
+def event_callback(machine, event, privilege):
+    # XXX the events that the hpm counters can count aren't supported yet
     return ()
 
-def instr_announce(machine, _):
+
+# interface for isla, not needed here
+
+
+@jit.not_in_trace
+def _remember_instbits(g, bits):
+    g.last_instbits = bits
+
+
+def instr_announce(machine, bits):
+    # remembers the bits of the fetched instruction, for the names of the
+    # instructions in JIT traces. not part of the traces
+    _remember_instbits(machine.g, bits)
     return ()
 
-# sim stuff
 
-@specialize.argtype(0)
-def init_sail(machine, elf_entry, write_reset_vector=True):
-    machine.init_model()
-    if write_reset_vector:
-        return init_sail_reset_vector(machine, elf_entry)
-    else:
-        return elf_entry
-
-@specialize.argtype(0)
-def is_32bit_model(machine):
-    return not machine.rv64
-
-@specialize.argtype(0)
-def init_sail_reset_vector(machine, entry):
-    RST_VEC_SIZE = 8
-    reset_vec = [ # 32 bit entries
-        r_uint(0x297),                                      # auipc  t0,0x0
-        r_uint(0x28593 + (RST_VEC_SIZE * 4 << 20)),         # addi   a1, t0, &dtb
-        r_uint(0xf1402573),                                 # csrr   a0, mhartid
-        r_uint(0x0182a283)  # lw     t0,24(t0)
-        if is_32bit_model(machine) else
-        r_uint(0x0182b283), # ld     t0,24(t0)
-        r_uint(0x28067),                                    # jr     t0
-        r_uint(0),
-        r_uint(entry & 0xffffffff),
-        r_uint(entry >> 32),
-    ]
+def branch_announce(machine, _, __):
+    return ()
 
 
-    rv_rom_base = DEFAULT_RSTVEC
-    addr = r_uint(rv_rom_base)
-    for i, fourbytes in enumerate(reset_vec):
-        for j in range(4):
-            machine.g.mem.write(addr, 1, fourbytes & 0xff)
-            #write_mem(machine, addr, fourbytes & 0xff) # little endian
-            addr += 1
-            fourbytes >>= 8
-        assert fourbytes == 0
-    if machine.g.dtb:
-        for i, char in enumerate(machine.g.dtb):
-            machine.g.mem.write(addr, 1, r_uint(ord(char)))
-            #write_mem(machine, addr, r_uint(ord(char)))
-            addr += 1
+def reset_registers(machine, _):
+    return ()
 
-    align = 0x1000
-    # zero-fill to page boundary
-    rom_end = r_uint((addr + align - 1) / align * align)
-    for i in range(intmask(addr), rom_end):
-        #write_mem(machine, addr, 0)
-        machine.g.mem.write(addr, 1, r_uint(0))
-        addr += 1
 
-    # set rom size
-    rv_rom_size = rom_end - rv_rom_base
-    if machine.g.rv_rom_size != rv_rom_size:
-        machine.g.rv_rom_size = rv_rom_size
+# softfloat. the C++ emulator returns the flags and the result as a tuple
 
-    # boot at reset vector
-    return r_uint(rv_rom_base)
 
-def parse_dump_file(fn):
-    with open(fn) as f:
-        content = f.read()
-    dump = {}
-    section = '?'
-    function = '?'
-    for line in content.splitlines(False):
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("Disassembly of section "):
-            section = line[len("Disassembly of section "):]
-        elif line.endswith(">:"):
-            pos = line.rfind("<")
-            if pos < 0:
-                continue
-            endpos = len(line) - 2
-            assert endpos >= 0
-            function = line[pos + 1: endpos]
-        else:
-            pos = line.find(":")
-            if pos < 0:
-                continue
-            address = line[:pos]
-            res = line[pos + 1:].strip()
-            intaddress = r_uint(0)
-            for c in address:
-                charval = -1
-                if '0' <= c <= '9':
-                    charval = ord(c) - ord('0')
-                elif 'a' <= c <= 'f':
-                    charval = ord(c) - ord('a') + 10
-                elif 'A' <= c <= 'F':
-                    charval = ord(c) - ord('A') + 10
-                else:
-                    break
-                intaddress = intaddress * r_uint(16) + r_uint(charval)
-            else:
-                dump[intaddress] = "%s %s %s" % (section, function, res)
-    return dump
+def _make_softfloat(name, cfunc, restype_bool):
+    @objectmodel.try_inline
+    def wrapper(machine, *args):
+        res = cfunc(*args)
+        flags = r_uint(softfloat.get_exception_flags())
+        if restype_bool:
+            return flags, bool(res)
+        return flags, r_uint(res)
 
-helptext = """
-Usage: %s [options] <elf_file>
+    wrapper.func_name = "softfloat_" + name
+    return wrapper
 
-Run the Pydrofoil RISC-V emulator on elf_file.
 
---rv32                          run emulator in 32bit mode
--l/--inst-limit <limit>         exit after limit instructions have been executed
---instructions-per-tick <num>   tick the emulated clock every num instructions (default: 100)
---verbose                       print a detailed trace of every instruction executed
---print-kips                    print kip/s every 2**20 instructions
---jit <options>                 set JIT options (try --jit help for details)
---dump <file>                   load elf file disassembly from file
--b/--device-tree-blob <file>    load dtb from file (usually not needed, Pydrofoil has a dtb built-in)
---disable-vext                  disable vector extension
--d/--enable-dirty-update        enable dirty update
--m/--enable-misaligned          enable misagligned memory accesses
--i/--mtval-has-illegal-inst-bits
---ram-size <num>                set emulated RAM size (in MiB)
---version                       print the version of pydrofoil-riscv
---help                          print this information and exit
-"""
+def _make_softfloat_roundtoint(name, cfunc):
+    @objectmodel.try_inline
+    def wrapper(machine, rm, value, exact):
+        res = cfunc(rm, value, r_uint(exact))
+        return r_uint(softfloat.get_exception_flags()), r_uint(res)
 
-def print_help(program):
-    print helptext % program
+    wrapper.func_name = "softfloat_" + name
+    return wrapper
 
-JIT_HELP = ["Advanced JIT options:", '', '']
-JIT_HELP.extend([" %s=<value>\n     %s (default: %s)\n" % (
-    key, jit.PARAMETER_DOCS[key], value)
-    for key, value in jit.PARAMETERS.items()]
-)
-JIT_HELP.extend([" off", "    turn JIT off", "", " help", "    print this page"])
-JIT_HELP = "\n".join(JIT_HELP)
 
-def print_help_jit():
-    print JIT_HELP
+def _init_softfloat():
+    g = globals()
+    for size in ("16", "32", "64"):
+        f = "f" + size
+        for op in "add sub mul div muladd sqrt".split():
+            name = f + op
+            g["softfloat_" + name] = _make_softfloat(
+                name, getattr(softfloat, name), False
+            )
+        for op in "eq le lt le_quiet lt_quiet".split():
+            name = f + op
+            g["softfloat_" + name] = _make_softfloat(
+                name, getattr(softfloat, name), True
+            )
+        name = f + "roundToInt"
+        g["softfloat_" + name] = _make_softfloat_roundtoint(
+            name, getattr(softfloat, f + "roundtoint")
+        )
+        conversions = ["i32", "i64", "ui32", "ui64"] + [
+            "f" + other for other in ("16", "32", "64") if other != size
+        ]
+        for other in conversions:
+            name = f + "to" + other
+            g["softfloat_" + name] = _make_softfloat(
+                name, getattr(softfloat, name), False
+            )
+            name = other + "to" + f
+            if not other.startswith("f"):
+                g["softfloat_" + name] = _make_softfloat(
+                    name, getattr(softfloat, name), False
+                )
 
-def check_file_missing(fn):
-    try:
-        os.stat(fn)
-    except OSError:
-        print "ERROR: file does not exist: %s" % (fn, )
-        return True
-    return False
 
-def main(argv, *machineclasses):
-    try:
-        return _main(argv, *machineclasses)
-    except OSError as e:
-        errno = e.errno
+_init_softfloat()
+
+
+softfloat_f32tobf16 = _make_softfloat("f32tobf16", softfloat.f32tobf16, False)
+
+
+# running the model
+
+
+class ElfError(Exception):
+    def __init__(self, msg):
+        self.msg = msg
+
+
+def load_elf(machine, fn, xlen):
+    """ Load an ELF file into memory, return the entry point and the address of
+    the tohost symbol (or -1 if there is none). Raises ElfError if it's not an
+    ELF file or of the wrong class for xlen, like the C++ emulator. """
+    with open(fn, "rb") as f:
         try:
-            msg = os.strerror(errno)
+            _, is_64bit = elf.read_header(f)
         except ValueError:
-            msg = 'ERROR [errno %d]' % (errno, )
-        else:
-            msg = 'ERROR [errno %d] %s' % (errno, msg)
-        print msg
-        return -1
-    except IOError as e:
-        print "ERROR [errno %s] %s" % (e.errno, e.strerror or '')
-        return -2
-    except ExitNow:
-        return -4
-    except BaseException as e:
-        if we_are_translated():
-            from rpython.rlib.debug import debug_print_traceback
-            debug_print_traceback()
-            print "unexpected internal exception (please report a bug): %r" % (e, )
-            print "internal traceback dumped to stderr"
-            return -3
-        else:
-            raise
-
-def _main(argv, *machineclasses):
-    jit.set_param(None, "trace_limit", 20000)
-    if parse_flag(argv, "--help"):
-        print_help(argv[0])
-        return 0
-
-    version = parse_flag(argv, "--version")
-    if version:
-        print "pydrofoil-riscv %s (Sail model version: %s)" % (VERSION, SAIL_RISCV_VERSION)
-        return 0
-
-    blob = parse_args(argv, "-b", "--device-tree-blob")
-    limit = 0
-    str_limit = parse_args(argv, "-l", "--inst-limit")
-    if str_limit:
-        limit = int(str_limit)
-        print "instruction limit", limit
-
-    dump_file = parse_args(argv, "--dump")
-    per_tick = parse_args(argv, "--instructions-per-tick")
-
-    jitopts = parse_args(argv, "--jit")
-    if jitopts:
-        if jitopts == "help":
-            print_help_jit()
-            return 0
-        try:
-            jit.set_user_param(None, jitopts)
-        except ValueError:
-            print "invalid jit option"
-            return 1
-
-    enable_misaligned = parse_flag(argv, "-m", "--enable-misaligned")
-    enable_dirty_update = parse_flag(argv, "-d", "--enable-dirty-update")
-    mtval_has_illegal_inst_bits = parse_flag(argv, "-i", "--mtval-has-illegal-inst-bits")
-
-    disable_vext = parse_flag(argv, "--disable-vext")
-
-    enable_zfinx = parse_flag(argv, "--enable-zfinx")
-    enable_writable_fiom = parse_flag(argv, "--enable-writable-fiom")
-    enable_svinval = parse_flag(argv, "--enable-svinval")
-    enable_zcb = parse_flag(argv, "--enable-zcb")
-    enable_zicbom = parse_flag(argv, "--enable-zicbom")
-    enable_zicboz = parse_flag(argv, "--enable-zicboz")
-
-    ram_size = parse_args(argv, "-z", "--ram-size")
-
-    verbose = parse_flag(argv, "--verbose")
-
-    print_kips = parse_flag(argv, "--print-kips")
-
-    rv32 = parse_flag(argv, "--rv32")
-    if rv32:
-        assert len(machineclasses) == 2
-        machinecls = machineclasses[1]
-    else:
-        machinecls = machineclasses[0]
-
-    # Initialize model so that we can check or report its architecture.
-    if len(argv) == 1:
-        print_help(argv[0])
-        return 1
-    file = argv[1]
-    if len(argv) == 3:
-        iterations = int(argv[2])
-    else:
-        iterations = 1
-    #init_logs()
-
-    machine = machinecls()
-    if ram_size:
-        ram_size = int(ram_size)
-        print "setting ram-size to %s MiB" % ram_size
-        machine.g.rv_ram_size = r_uint(ram_size << 20)
-    init_mem(machine)
-    if blob:
-        if check_file_missing(blob):
-            return -1
-        with open(blob, "rb") as f:
-            machine.g.dtb = f.read()
-    else:
-        machine.g._create_dtb()
-    if check_file_missing(file):
-        return -1
-    print "Running file", file
-
-    if disable_vext:
-        machine.g.rv_enable_vext = False
-    if enable_misaligned:
-        machine.g.rv_enable_misaligned = True
-    if enable_dirty_update:
-        machine.g.rv_enable_dirty_update = True
-    if mtval_has_illegal_inst_bits:
-        machine.g.rv_mtval_has_illegal_inst_bits = True
-
-    if not verbose:
-        machine.g.config_print_instr = False
-        machine.g.config_print_reg = False
-        machine.g.config_print_mem_access = False
-        machine.g.config_print_platform = False
-    entry = load_sail(machine, file)
-    machine.set_pc(init_sail(machine, entry))
-    if dump_file:
-        if check_file_missing(dump_file):
-            return -1
-        print "dump file", dump_file
-        machine.g.dump_dict = parse_dump_file(dump_file)
-    if per_tick:
-        ipt = int(per_tick)
-        machine.g.rv_insns_per_tick = ipt
-
-    # prepare SIGINT signal handler
-    if we_are_translated():
-        rsignal.pypysig_setflag(rsignal.SIGINT)
-
-    machine.g._init_ranges()
-
-    for i in range(iterations):
-        machine.run_sail(limit, print_kips)
-        if i:
-            machine.set_pc(init_sail(machine, entry))
-    #flush_logs()
-    #close_logs()
-    return 0
-
-def get_printable_location(pc, do_show_times, insn_limit, tick, g):
-    if tick:
-        return "TICK 0x%x" % (pc, )
-    if g.dump_dict and pc in g.dump_dict:
-        return "0x%x: %s" % (pc, g.dump_dict[pc])
-    return hex(pc)
-
-def init_mem(machine, memwrappercls=None):
-    g = machine.g
-    oldmem = g.mem
-    if oldmem:
-        oldmem.close()
-    mem1 = mem_mod.FlatMemory(False)
-    mem2 = mem_mod.FlatMemory(False, g.rv_ram_size)
-    mem = mem_mod.SplitMemory(mem1, 0, mem1.size, mem2, g.rv_ram_base, g.rv_ram_size)
-    if memwrappercls is not None:
-        mem = memwrappercls(mem)
-    g.mem = mem
-
-def load_sail(machine, fn):
-    g = machine.g
+            raise ElfError("%s is not a valid ELF file" % (fn,))
+    if is_64bit and xlen != 64:
+        raise ElfError("64-bit ELF not supported by RV%d model." % (xlen,))
+    if not is_64bit and xlen != 32:
+        raise ElfError("32-bit ELF not supported by RV%d model." % (xlen,))
     mem = machine.g.mem
     with open(fn, "rb") as f:
-        entrypoint = elf.elf_read_process_image(mem, f) # load process image
+        entry = elf.elf_read_process_image(mem, f)
     with open(fn, "rb") as f:
-        img = elf.elf_reader(f) # for the symbols
-
-    g.rv_htif_tohost = r_uint(img.get_symbol('tohost'))
-    print "tohost located at 0x%x" % g.rv_htif_tohost
-
-    print "ELF Entry @ 0x%x" % entrypoint
-    assert entrypoint == 0x80000000 # XXX for now
-    return entrypoint
-
-# printing
+        img = elf.elf_reader(f)
+    if "tohost" not in img.symbols:
+        return entry, -1
+    return entry, intmask(img.symbols["tohost"])
 
 
-def print_instr(machine, s):
-    if machine.g.config_print_instr:
-        print s
-    return ()
-
-def print_reg(machine, s):
-    if machine.g.config_print_reg:
-        print s
-    return ()
-
-def print_mem_access(machine, s):
-    if machine.g.config_print_mem_access:
-        print s
-    return ()
-
-def print_platform(machine, s):
-    if machine.g.config_print_platform:
-        print s
-    return ()
-
-def get_config_print_instr(machine, _):
-    return machine.g.config_print_instr
-def get_config_print_reg(machine, _):
-    return machine.g.config_print_reg
-def get_config_print_mem(machine, _):
-    return machine.g.config_print_mem_access
-def get_config_print_platform(machine, _):
-    return machine.g.config_print_platform
-
-def patch_checked_mem_function(outriscv, name):
-    func = getattr(outriscv, name)
-    varnames = func.func_code.co_varnames
-    if "read" in name:
-        assert varnames[:5] == ('machine', 'zt', 'zpriv', 'zpaddr', 'zwidth')
-        def patched(machine, zt, zpriv, zpaddr, zwidth, *args):
-            executable_flag = outriscv.Union_zAccessTypezIuzK_zExecutezIuzK.check_variant(zt)
-            promote_addr_region(machine, zpaddr, zwidth, executable_flag)
-            return func(machine, zt, zpriv, zpaddr, zwidth, *args)
-        patched.func_name += "_" + func.func_name
-        setattr(outriscv, name, patched)
-    else:
-        assert "write" in name
-        assert varnames[:3] == ('machine', 'zpaddr', 'zwidth')
-        def patched(machine, zpaddr, zwidth, *args):
-            promote_addr_region(machine, zpaddr, zwidth, False)
-            return func(machine, zpaddr, zwidth, *args)
-        patched.func_name += "_" + func.func_name
-        setattr(outriscv, name, patched)
+def load_dtb(machine, json, fn):
+    """ Write a device tree blob to memory.dtb_address, like write_dtb_to_rom
+    in c_emulator/riscv_sim.cpp. The model passes the address in a1. """
+    addr = configsupport.to_smallfixedbitvector(
+        configsupport.lookup(json, ["memory", "dtb_address"]), 64)
+    mem = machine.g.mem
+    data = read_file(fn)
+    for i in range(len(data)):
+        mem.write(addr + r_uint(i), 1, r_uint(ord(data[i])))
 
 
-def patch_tlb(outriscv):
-    func = outriscv.func_ztranslate_TLB_hit
-    def translate_tlb_hit(machine, zsv_params, zasid, zptb, zvAddr, zac, zpriv, zmxr, zdo_sum, zext_ptw, ztlb_index, zent):
-        mask = jit.promote(zent.zvAddrMask)
-        jit.record_exact_value(zent.zvMatchMask, ~mask)
-        if zac is outriscv.Union_zAccessTypezIuzK_zExecutezIuzK.singleton:
-            jit.record_exact_value(zent.zpAddr & mask, r_uint(0))
-        res = func(machine, zsv_params, zasid, zptb, zvAddr, zac, zpriv, zmxr, zdo_sum, zext_ptw, ztlb_index, zent)
-        return res
-    outriscv.func_ztranslate_TLB_hit = translate_tlb_hit
+# Generated functions whose loops the JIT may unroll: they only loop over
+# things that are constant in a trace (the misaligned parts of an access, the
+# PMP entries, the trigger objects of the configuration). Without this, the JIT
+# doesn't look inside them, and e.g. every instruction fetch is a call.
+UNROLL_SAFE_PREFIXES = [
+    "zchecked_mem_read", "zchecked_mem_write", "zvmem_read_addr",
+    "zvmem_write_addr", "zmem_write_ea", "zpmpCheck",
+    "zfind_highest_priority_pending_trigger", "zfire_pending_before_triggers",
+    "zmatch_etrigger_triggers", "zmatch_icount_triggers",
+    "zmatch_itrigger_triggers", "zmatch_memory_triggers", "zupdate_triggers",
+    # memory accesses convert from and to lists of bytes of constant length
+    "zread_ram", "zwrite_ram", "zsail_mem_read", "zsail_mem_write",
+    "zto_bytes_le", "zfrom_bytes_le",
+]
 
 
-def get_main(outriscv, rv64):
-    if "g" not in RegistersBase._immutable_fields_:
-        RegistersBase._immutable_fields_.append("g")
+def mark_unroll_safe(outriscv):
+    for attrname in dir(outriscv):
+        name = attrname
+        if name.startswith("impl_"):  # the body of a pure function
+            name = name[len("impl_"):]
+        if not name.startswith("func_"):
+            continue
+        name = name[len("func_"):]
+        for prefix in UNROLL_SAFE_PREFIXES:
+            if name == prefix or name.startswith(prefix + "_"):
+                getattr(outriscv, attrname)._jit_unroll_safe_ = True
+                break
 
-    Globals._pydrofoil_enum_read_ifetch_value = outriscv.Enum_zread_kind.zRead_ifetch
 
-    if rv64:
-        prefix = "rv64"
-    else:
-        prefix = "rv32"
+# Structs of the configuration that the generated code never changes after
+# creating them: no register has their types, so copy_into never writes into an
+# existing instance. With immutable fields, the JIT can fold the lookup of the
+# memory region of constant addresses, e.g. of instruction fetches, and copies
+# can share the object, which saves the tracer a lot of work.
+IMMUTABLE_STRUCTS = ["Struct_zPMA_Region", "Struct_zPMA",
+                     "Struct_zPMAMisalignedExceptions"]
 
-    def get_printable_location(pc, do_show_times, insn_limit, tick, need_step_no, g):
+
+def _make_copy_into_immutable():
+    # these structs are never changed, so a copy can share the object. there
+    # is no register of these types, so res is always None. one function per
+    # class, a shared one would merge the annotations of self
+    def copy_into(self, machine, res=None):
+        assert res is None
+        return self
+    return copy_into
+
+
+def mark_immutable_structs(outriscv):
+    for clsname in IMMUTABLE_STRUCTS:
+        cls = getattr(outriscv, clsname)
+        cls._immutable_fields_ = [info[0] for info in cls._field_info]
+        cls.copy_into = _make_copy_into_immutable()
+
+
+def make_runner(outriscv, name="rv64"):
+    """ Return a Machine subclass for the JIT and the functions that
+    initialize and run it, for the generated module outriscv. They are made
+    here because RPython can't pass modules around. """
+
+    mark_unroll_safe(outriscv)
+    mark_immutable_structs(outriscv)
+
+    def get_printable_location(pc, tick, insn_limit, g):
         if tick:
-            return "TICK 0x%x" % (pc, )
-        suffix = ''
-        if need_step_no:
-            suffix = ' need_step'
-        if g.dump_dict and pc in g.dump_dict:
-            return "%s 0x%x: %s%s" % (prefix, pc, g.dump_dict[pc], suffix)
-        return "%s 0x%x%s" % (prefix, pc, suffix)
-
-    driver = JitDriver(
-        get_printable_location=get_printable_location,
-        greens=['pc', 'do_show_times', 'insn_limit', 'tick', 'need_step_no', 'g'],
-        reds=['insn_cnt', 'machine'],
-        virtualizables=['machine'],
-        name=prefix,
-        is_recursive=True)
-
-    for name in dir(outriscv):
-        if name.startswith("func_zchecked_mem_"):
-            patch_checked_mem_function(outriscv, name)
-    if rv64:
-        patch_tlb(outriscv)
+            return "TICK 0x%x" % (pc,)
+        if pc in g.dump_dict:
+            return "%s 0x%x: %s" % (name, pc, g.dump_dict[pc])
+        return "%s 0x%x" % (name, pc)
 
     @jit.not_in_trace
-    def disassemble_current_inst(pc, m):
-        if rdebug.have_debug_prints_for('jit-log-opt'):
-            instbits = m._reg_zinstbits
-            if instbits & 0b11 != 0b11:
-                # compressed instruction
-                ast = outriscv.func_zencdec_compressed_backwards(m, m._reg_zinstbits)
-            else:
-                ast = outriscv.func_zext_decode(m, m._reg_zinstbits)
-            dis = outriscv.func_zassembly_forwards(m, ast)
-            m.g.dump_dict[pc] = dis
+    def disassemble_current_inst(pc, machine):
+        if not rdebug.have_debug_prints_for("jit-log-opt"):
+            return
+        bits = machine.g.last_instbits
+        if bits is None:
+            return
+        if bits.size() == 16:
+            ast = outriscv.func_zext_decode_compressed(machine, bits.touint())
+        else:
+            ast = outriscv.func_zext_decode(machine, bits.touint())
+        machine.g.dump_dict[pc] = outriscv.func_zassembly_forwards(machine, ast)
+
+    driver = jit.JitDriver(
+        get_printable_location=get_printable_location,
+        greens=["pc", "tick", "insn_limit", "g"],
+        reds=["step_no", "insn_cnt", "wait_steps_remaining", "machine"],
+        virtualizables=["machine"],
+        name=name,
+        is_recursive=True,
+    )
 
     class Machine(outriscv.Machine):
-        _immutable_fields_ = ['g']
-        _virtualizable_ = ['_reg_zminstret', '_reg_zPC', '_reg_zinstbits', '_reg_znextPC', '_reg_zmstatus', '_reg_zmip', '_reg_zmie', '_reg_zsatp', '_reg_zx1', '_reg_zx15']
+        _virtualizable_ = [
+            "_reg_zminstret", "_reg_zPC", "_reg_znextPC", "_reg_zmstatus",
+            "_reg_zmip", "_reg_zmie", "_reg_zsatp", "_reg_zx1", "_reg_zx15",
+        ]
 
-        def __init__(self):
-            outriscv.Machine.__init__(self)
-            self.g = Globals(rv64=rv64)
+    def init_model(machine, entry, tohost):
+        """ The equivalent of ModelImpl::init_sail_impl """
+        outriscv.func_zset_pc_reset_address(machine, r_uint(entry))
+        if tohost >= 0:
+            outriscv.func_zenable_htif(machine, r_uint(tohost))
+        outriscv.func_zinit_model(machine, "")
+        outriscv.func_zinit_boot_requirements(machine, ())
 
-        def set_pc(self, value):
-            self._reg_zPC = value
-
-        def tick_clock(self):
-            return outriscv.func_ztick_clock(self, ())
-
-        def tick_platform(self):
-            return outriscv.func_ztick_platform(self, ())
-
-        def init_model(self):
-            return outriscv.func_zinit_model(self, ())
-
-        def initialize_registers(self):
-            return outriscv.func_zinitializze_registers(self, ())
-
-        def step(self, *args):
-            return outriscv.func_zstep(self, *args)
-
-        def disassemble_last_instruction(self):
-            instbits = self._reg_zinstbits
-            if instbits & 0b11 != 0b11: # compressed
-                ast = outriscv.func_zencdec_compressed_backwards(
-                    self, instbits)
-            else:
-                ast = outriscv.func_zext_decode(
-                    self, instbits)
-            return outriscv.func_zassembly_forwards(
-                self, ast)
-
-        def run_sail(self, insn_limit, do_show_times, insn_cnt=0, print_at_end=False):
-            self.step_no = 0
-            # we update self.step_no only every TICK, *unless*:
-            # - we want to continually print kps
-            # - we want to print every instruction
-            # - we are less than one TICK away from the insn_limit
-            need_step_no = do_show_times or self.g.config_print_instr or (insn_limit and insn_limit - self.step_no < self.g.rv_insns_per_tick)
-            tick = False
-
-            self.g.interval_start = self.g.total_start = time.time()
-            prev_pc = 0
-            g = self.g
-
-            while 1:
-                driver.jit_merge_point(pc=self._reg_zPC, tick=tick,
-                        insn_limit=insn_limit, need_step_no=need_step_no, insn_cnt=insn_cnt,
-                        do_show_times=do_show_times, machine=self, g=g)
-                if self._reg_zhtif_done or (insn_limit != 0 and need_step_no and self.step_no >= insn_limit):
-                    break
-                jit.promote(self.g)
+    def run(machine, insn_limit=0, insn_cnt=0):
+        """ The main loop, like run_sail in c_emulator/riscv_sim.cpp. Returns
+        the number of instructions that were executed, and the number of
+        instructions since the last clock tick (to continue with, the plugin
+        runs the loop many times). The clock tick is a loop iteration of its
+        own, so that the JIT sees it as a separate green "instruction". """
+        g = machine.g
+        wait_steps_remaining = 0
+        step_no = 0
+        tick = False
+        while 1:
+            driver.jit_merge_point(
+                pc=machine._reg_zPC, tick=tick, insn_limit=insn_limit, g=g,
+                step_no=step_no, insn_cnt=insn_cnt,
+                wait_steps_remaining=wait_steps_remaining, machine=machine)
+            if machine._reg_zhtif_done or (
+                insn_limit != 0 and step_no >= insn_limit
+            ):
                 if tick:
-                    if not need_step_no:
-                        # self.step_no wasn't updated since the last tick
-                        self.step_no += insn_cnt
-                    if insn_cnt == g.rv_insns_per_tick:
-                        insn_cnt = 0
-                        self.tick_clock()
-                        self.tick_platform()
-                    else:
-                        assert do_show_times and (self.step_no & 0xfffff) == 0
-                        curr = time.time()
-                        print "kips:", 0x100000 / 1000. / (curr - g.interval_start)
-                        g.interval_start = curr
-                    tick = False
-                    need_step_no = do_show_times or self.g.config_print_instr or (insn_limit and insn_limit - self.step_no < self.g.rv_insns_per_tick)
-                    continue
-                # run a Sail step
-                prev_pc = self._reg_zPC
-                jit.promote(self._reg_zmstatus.zbits)
-                jit.promote(self._reg_zmisa.zbits)
-                if need_step_no:
-                    step_no = Integer.fromint(self.step_no)
+                    outriscv.func_ztick_clock(machine, ())
+                break
+            if tick:
+                outriscv.func_ztick_clock(machine, ())
+                tick = False
+                continue
+            prev_pc = machine._reg_zPC
+            jit.promote(machine._reg_zmstatus.zbits)
+            jit.promote(machine._reg_zmisa.zbits)
+            # the memory regions of the configuration. the register is only
+            # written by init_model, promoting it makes the lookups of the
+            # region of constant addresses fold
+            jit.promote(machine._reg_zpma_regions)
+            is_waiting = outriscv.func_ztry_step(
+                machine, Integer.fromint(step_no), wait_steps_remaining == 0
+            )
+            if jit.we_are_jitted():
+                disassemble_current_inst(prev_pc, machine)
+            if is_waiting:
+                if wait_steps_remaining == 0:
+                    wait_steps_remaining = g.max_time_to_wait
                 else:
-                    step_no = None
-                stepped = self.step(step_no)
-                if self.have_exception:
-                    print "ended with exception!"
-                    print self.current_exception
-                    print "from", self.throw_location
-                    raise ValueError
-                rv_insns_per_tick = g.rv_insns_per_tick
-                if stepped:
-                    if jit.we_are_jitted():
-                        disassemble_current_inst(prev_pc, self)
-
-                    if need_step_no:
-                        self.step_no += 1
-                    if rv_insns_per_tick:
-                        insn_cnt += 1
-
-                tick_cond = (do_show_times and (self.step_no & 0xffffffff) == 0) | (
-                        rv_insns_per_tick and insn_cnt == rv_insns_per_tick)
-                if tick_cond:
-                    tick = True
-                elif prev_pc >= self._reg_zPC: # backward jump
-                    if we_are_translated():
-                        p = rsignal.pypysig_getaddr_occurred()
-                        if p.c_value < 0:
-                            # ctrl-c was pressed
-                            break
-                    driver.can_enter_jit(pc=self._reg_zPC, tick=tick,
-                            insn_limit=insn_limit, need_step_no=need_step_no, insn_cnt=insn_cnt,
-                            do_show_times=do_show_times, machine=self, g=g)
-            # loop end
-
-            interval_end = time.time()
-            p = rsignal.pypysig_getaddr_occurred()
-            ctrlc = False
-            if we_are_translated() and p.c_value < 0:
-                if print_at_end:
-                    print "CTRL-C was pressed"
-                ctrlc = True
-            elif self._reg_zhtif_exit_code == 0:
-                if print_at_end:
-                    print "SUCCESS"
+                    wait_steps_remaining -= 1
             else:
-                print "FAILURE:", self._reg_zhtif_exit_code
-                if not we_are_translated():
-                    raise ValueError
-            if print_at_end:
-                print "Instructions: %s" % (self.step_no, )
-                print "Total time (s): %s" % (interval_end - self.g.total_start)
-                print "Perf: %s Kips" % (self.step_no / 1000. / (interval_end - self.g.total_start), )
-            if ctrlc:
-                raise ExitNow
-            return insn_cnt
+                wait_steps_remaining = 0
+                step_no += 1
+                insn_cnt += 1
+            if insn_cnt == g.instructions_per_tick:
+                insn_cnt = 0
+                tick = True
+            elif wait_steps_remaining > 0:
+                tick = True
+            elif prev_pc >= machine._reg_zPC:  # backward jump
+                driver.can_enter_jit(
+                    pc=machine._reg_zPC, tick=tick, insn_limit=insn_limit,
+                    g=g, step_no=step_no, insn_cnt=insn_cnt,
+                    wait_steps_remaining=wait_steps_remaining,
+                    machine=machine)
+        return step_no, insn_cnt
+
+    return Machine, init_model, run
 
 
-    Machine.rv64 = rv64
-    Machine.__name__ += "64" if rv64 else "32"
+# command line
 
-    def bound_main(argv):
-        return main(argv, Machine)
-    bound_main._machinecls = Machine
+HELP = """\
+usage: %s [options] <elf file>
 
-    # a bit of micro-optimization
-    # XXX add back later
-    #always_inline(outriscv.func_zread_ram)
-    #always_inline(outriscv.func_zphys_mem_read)
-    #always_inline(outriscv.func_zwrite_ram)
-    #always_inline(outriscv.func_zphys_mem_write)
-    #always_inline(outriscv.func_zwithin_phys_mem)
-    return bound_main
+  --config <file>           use this configuration instead of the default one.
+                            its base.xlen setting chooses the RV32 or RV64
+                            model
+  --rv32                    use the default RV32 configuration instead of the
+                            RV64 one (also for --print-default-config)
+  --config-override <file>  override some settings of the configuration, can be
+                            given several times. later files override earlier
+                            ones
+  --print-default-config    print the default configuration and exit
+  --print-config-schema     print the JSON schema of the configuration and exit
+  --validate-config         check the configuration and exit
+  --print-dts               print the device tree of the configuration and
+                            exit (compile it with dtc for --dtb-file)
+  --dtb-file <file>         load this device tree blob to memory.dtb_address
+  -l, --inst-limit <n>      stop after n instructions
+  --jit <options>           set JIT options ("--jit help" lists them)
+"""
+
+
+# computed before translation, the values of jit.PARAMETERS have different types
+JIT_HELP = "\n".join(
+    ["%s=<value>: %s (default: %s)" % (key, jit.PARAMETER_DOCS[key], value)
+     for key, value in jit.PARAMETERS.items()]
+    + ["off: turn the JIT off"])
+
+
+def read_file(fn):
+    with open(fn, "rb") as f:
+        return f.read()
+
+
+class Exit(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
+def load_config(default_config, config_file, overrides):
+    """ Return the configuration as JSON, with the overrides merged in. Print
+    the problems and raise Exit if it can't be read. """
+    try:
+        if config_file:
+            source = read_file(config_file)
+        else:
+            source = default_config
+        json = configsupport.parse(source)
+        for fn in overrides:
+            override = configsupport.parse(read_file(fn))
+            json = configsupport.merge(json, override)
+    except configsupport.ConfigError as e:
+        print_config_errors(e)
+        raise Exit(1)
+    return json
+
+
+def check_config(json, schema, fixed):
+    """ Check the configuration against the schema and the settings fixed in
+    the model. Print the problems and raise Exit if it's invalid. """
+    try:
+        configsupport.check(json, schema, fixed)
+    except configsupport.ConfigError as e:
+        print_config_errors(e)
+        raise Exit(1)
+    for path in configsupport.unknown_settings(json, schema):
+        print "warning: unknown configuration setting '%s', ignored" % (
+            path, )
+
+
+def print_config_errors(e):
+    print "invalid configuration:"
+    for error in e.errors:
+        print "  " + error
+
+
+def get_xlen(json):
+    """ The base.xlen setting if it is 32 or 64, otherwise -1. """
+    if not isinstance(json, jsonparser.JsonObject):
+        return -1
+    base = json.get_dict_value("base")
+    if not isinstance(base, jsonparser.JsonObject):
+        return -1
+    xlen = base.get_dict_value("xlen")
+    if not isinstance(xlen, jsonparser.JsonInt):
+        return -1
+    value = xlen.value_int()  # an rbigint
+    if value.int_eq(32):
+        return 32
+    if value.int_eq(64):
+        return 64
+    return -1
+
+
+def make_model_main(outriscv, name, xlen):
+    """ Return a function that runs the model of outriscv with a configuration
+    (the part of main after choosing the model by xlen). """
+    Machine, init_model, run = make_runner(outriscv, name)
+    schema = outriscv._config_schema
+    fixed = outriscv._config_fixed
+
+    def model_main(json, elf_file, validate_only, print_dts, dtb_file,
+                   limit):
+        check_config(json, schema, fixed)
+        machine = Machine(outriscv.Config(json))
+        machine.g.init_from_json(json)
+        if not outriscv.func_zconfig_is_valid(machine, ()):
+            print "invalid configuration, see above"
+            return 1
+        if validate_only:
+            print "configuration is valid"
+            return 0
+        if print_dts:
+            os.write(1, outriscv.func_zgenerate_dts(machine, ()))
+            return 0
+        if elf_file is None:
+            raise Exit(-1)  # print the help
+        if dtb_file:
+            load_dtb(machine, json, dtb_file)
+        try:
+            entry, tohost = load_elf(machine, elf_file, xlen)
+        except ElfError as e:
+            print e.msg
+            return 1
+        print "Entry point: 0x%x" % (entry,)
+        if tohost < 0:
+            print "Unable to locate tohost symbol; disabling HTIF."
+        init_model(machine, entry, tohost)
+        steps, _ = run(machine, limit)
+        if machine._reg_zhtif_done:
+            code = machine._reg_zhtif_exit_code
+            if code == 0:
+                print "SUCCESS"
+            else:
+                print "FAILURE: %d (0x%x)" % (code, code)
+                return 1
+        print "%d instructions" % (steps,)
+        return 0
+
+    model_main.func_name += "_" + name
+    return model_main
+
+
+def get_main(model64, model32):
+    """ model64 and model32 are (generated module, default configuration).
+    The base.xlen setting of the configuration chooses the model. """
+    outriscv64, default_config64 = model64
+    outriscv32, default_config32 = model32
+    main64 = make_model_main(outriscv64, "rv64", 64)
+    main32 = make_model_main(outriscv32, "rv32", 32)
+    # the same for both, only the fixed settings differ
+    schema = outriscv64._config_schema
+
+    def main(argv):
+        try:
+            return _main(argv)
+        except Exit as e:
+            if e.code == -1:
+                print HELP % (argv[0],)
+                return 1
+            return e.code
+        except (OSError, IOError) as e:
+            print "ERROR: %s" % (os.strerror(e.errno), )
+            return 1
+
+    def _main(argv):
+        jit.set_param(None, "trace_limit", 20000)
+        if parse_flag(argv, "--help") or parse_flag(argv, "-h"):
+            print HELP % (argv[0],)
+            return 0
+        rv32 = parse_flag(argv, "--rv32")
+        default_config = default_config32 if rv32 else default_config64
+        if parse_flag(argv, "--print-default-config"):
+            print default_config
+            return 0
+        if parse_flag(argv, "--print-config-schema"):
+            print schema.tostring()
+            return 0
+        config_file = parse_args(argv, "--config")
+        overrides = parse_args(argv, "--config-override", many=True)
+        validate_only = parse_flag(argv, "--validate-config")
+        print_dts = parse_flag(argv, "--print-dts")
+        dtb_file = parse_args(argv, "--dtb-file")
+        limit = 0
+        str_limit = parse_args(argv, "-l", "--inst-limit")
+        if str_limit:
+            limit = int(str_limit)
+        jitopts = parse_args(argv, "--jit")
+        if jitopts:
+            if jitopts == "help":
+                print JIT_HELP
+                return 0
+            try:
+                jit.set_user_param(None, jitopts)
+            except ValueError:
+                print "invalid jit option"
+                return 1
+        if len(argv) == 2:
+            elf_file = argv[1]
+        elif len(argv) == 1 and (validate_only or print_dts):
+            elf_file = None
+        else:
+            print HELP % (argv[0],)
+            return 1
+
+        json = load_config(default_config, config_file, overrides)
+        xlen = get_xlen(json)
+        if xlen == 32:
+            return main32(json, elf_file, validate_only, print_dts, dtb_file,
+                          limit)
+        if xlen == 64:
+            return main64(json, elf_file, validate_only, print_dts, dtb_file,
+                          limit)
+        print "invalid configuration:"
+        print "  base.xlen must be 32 or 64"
+        return 1
+
+    main.func_name = "main_riscv"
+    return main

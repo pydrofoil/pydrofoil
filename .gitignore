@@ -22,8 +22,6 @@ perf.data
 perf.data.old
 callgrind.out*
 riscv/generated/
-riscvnew/generated/
-pydrofoil-riscvnew*
 arm/generated/
 arm/build/
 x86/generated/
@@ -34,8 +32,7 @@ cheriot/cheriot_model_rv32.ir
 x86/z3_cache
 pydrofoil-x86*
 x86/platform/*.o
-riscvnew/riscv-tests/
-pydrofoil-riscvnew-tests.xml
-riscvnew/z3_cache
-riscvnew/riscv_model_RV*.ir
-riscvnew/config/schema_RV*.json
+riscv/riscv-tests/
+riscv/z3_cache
+riscv/riscv_model_RV*.ir
+riscv/config/schema_RV*.json

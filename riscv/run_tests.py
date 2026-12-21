@@ -1,7 +1,7 @@
-""" Run the riscv-tests of sail-riscv-tests (downloaded into riscvnew/riscv-tests
-by 'make riscvnew-tests') with pydrofoil-riscvnew, the way sail-riscv's
+""" Run the riscv-tests of sail-riscv-tests (downloaded into riscv/riscv-tests
+by 'make riscv-tests') with pydrofoil-riscv, the way sail-riscv's
 test/CMakeLists.txt runs them. Writes the results to
-pydrofoil-riscvnew-tests.xml. """
+pydrofoil-riscv-tests.xml. """
 
 import glob
 import os
@@ -36,7 +36,7 @@ def run(binary, fn):
     return case
 
 
-def main(binary="./pydrofoil-riscvnew"):
+def main(binary="./pydrofoil-riscv"):
     testdir = os.path.join(thisdir, "riscv-tests")
     fns = sorted(glob.glob(os.path.join(testdir, "rv32*"))
                  + glob.glob(os.path.join(testdir, "rv64*"))
@@ -44,8 +44,8 @@ def main(binary="./pydrofoil-riscvnew"):
     if not fns:
         sys.exit("ERROR: no tests found in " + testdir)
     cases = [run(binary, fn) for fn in fns]
-    suite = junit_xml.TestSuite("pydrofoil-riscvnew", cases)
-    with open("pydrofoil-riscvnew-tests.xml", "w") as f:
+    suite = junit_xml.TestSuite("pydrofoil-riscv", cases)
+    with open("pydrofoil-riscv-tests.xml", "w") as f:
         f.write(junit_xml.TestSuite.to_xml_string([suite]))
     failures = [case for case in cases if case.is_failure()]
     print "%d passed, %d failed" % (len(cases) - len(failures), len(failures))

@@ -21,15 +21,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04]
+        os: [ubuntu-24.04]
 
     steps:
-    - uses: actions/checkout@v3
-
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
       with:
-        repository: riscv/sail-riscv
-        path: sail-riscv-old
+        submodules: recursive
+
+    - name: Set up PyPy 2.7
+      uses: actions/setup-python@v5
+      with:
+        python-version: "pypy-2.7-v7.3.17"
 
     - name: install dependencies and create virtualenv
       run: |
@@ -38,11 +40,54 @@ jobs:
         make pypy_binary/bin/python
         make pypy2/rpython/bin/rpython
 
+    # the IR and the configuration schema are not checked in
+    - name: Restore cached IR
+      id: cache-ir-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          riscv/riscv_model_RV64.ir
+          riscv/riscv_model_RV32.ir
+          riscv/config/schema_RV64.json
+          riscv/config/schema_RV32.json
+          riscv/z3_cache
+        key: riscv-${{ matrix.os }}-${{ hashFiles('opam-state.export', 'jibplugin/*.ml', 'riscv/config/fixed_RV*.json', 'sail-riscv/model/**') }}
+        # for an older version rebuild the IR, but reuse its z3 results
+        restore-keys: riscv-${{ matrix.os }}-
+
+    - name: Build IR file
+      if: steps.cache-ir-restore.outputs.cache-hit != 'true'
+      run: |
+        sudo apt install -y opam zlib1g-dev pkg-config libgmp-dev z3
+        opam init --disable-sandboxing -y
+        make regen-riscv-ir-files
+
+    - name: Save cached IR
+      if: steps.cache-ir-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          riscv/riscv_model_RV64.ir
+          riscv/riscv_model_RV32.ir
+          riscv/config/schema_RV64.json
+          riscv/config/schema_RV32.json
+          riscv/z3_cache
+        key: ${{ steps.cache-ir-restore.outputs.cache-primary-key }}
+
+    # translating PyPy with the plugin needs about 18 GB of memory, more than
+    # the runner has
+    - name: Add swap
+      run: |
+        sudo swapoff -a || true
+        sudo fallocate -l 16G /swapfile2
+        sudo chmod 600 /swapfile2
+        sudo mkswap /swapfile2
+        sudo swapon /swapfile2
+        free -h
+
     - name: Translate pypy with plugin
       run: |
-        pwd
         make pypy-c-pydrofoil-riscv
-        pwd
         ls -l pypy-c-pydrofoil-riscv
 
     - name: Package

@@ -1,6 +1,6 @@
 from rpython.rlib.rarithmetic import r_uint
 
-from riscvnew import supportcoderiscvnew as supportcode
+from riscv import supportcoderiscv as supportcode
 
 
 class FakeMachine(object):

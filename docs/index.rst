@@ -51,7 +51,7 @@ our `2025 ECOOP paper`_. To cite this work, please use the following BibTex snip
     Using Pydrofoil <using_pydrofoil>
     Developing Pydrofoil <developing_pydrofoil>
     Background: Optimizations <background_optimizations>
-    The new RISC-V model <riscvnew>
+    RISC-V <riscvnew>
     Arm <arm>
     CHERIoT <cheriot>
     x86 <x86>

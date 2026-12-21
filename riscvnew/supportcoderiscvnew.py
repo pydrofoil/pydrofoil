@@ -10,6 +10,7 @@ from pydrofoil.supportcode import _platform_write_mem_slowpath
 from pydrofoil import configsupport, elf, softfloat
 
 from rpython.rlib import objectmodel, jit
+from rpython.rlib import debug as rdebug
 from rpython.rlib.rarithmetic import r_uint, intmask
 from rpython.rlib.rrandom import Random
 
@@ -37,6 +38,9 @@ class Globals(BaseGlobals):
         # how the main loop drives the model
         self.instructions_per_tick = 1
         self.max_time_to_wait = 1
+        # for the names of the instructions in JIT traces
+        self.last_instbits = None
+        self.dump_dict = {}
 
     def init_from_json(self, json):
         """ Read the settings that the C++ emulator reads itself. """
@@ -148,7 +152,15 @@ def event_callback(machine, event, privilege):
 # interface for isla, not needed here
 
 
-def instr_announce(machine, _):
+@jit.not_in_trace
+def _remember_instbits(g, bits):
+    g.last_instbits = bits
+
+
+def instr_announce(machine, bits):
+    # remembers the bits of the fetched instruction, for the names of the
+    # instructions in JIT traces. not part of the traces
+    _remember_instbits(machine.g, bits)
     return ()
 
 
@@ -260,7 +272,22 @@ def make_runner(outriscv, name="rv64"):
     def get_printable_location(pc, tick, insn_limit, g):
         if tick:
             return "TICK 0x%x" % (pc,)
+        if pc in g.dump_dict:
+            return "%s 0x%x: %s" % (name, pc, g.dump_dict[pc])
         return "%s 0x%x" % (name, pc)
+
+    @jit.not_in_trace
+    def disassemble_current_inst(pc, machine):
+        if not rdebug.have_debug_prints_for("jit-log-opt"):
+            return
+        bits = machine.g.last_instbits
+        if bits is None:
+            return
+        if bits.size() == 16:
+            ast = outriscv.func_zext_decode_compressed(machine, bits.touint())
+        else:
+            ast = outriscv.func_zext_decode(machine, bits.touint())
+        machine.g.dump_dict[pc] = outriscv.func_zassembly_forwards(machine, ast)
 
     driver = jit.JitDriver(
         get_printable_location=get_printable_location,
@@ -314,6 +341,8 @@ def make_runner(outriscv, name="rv64"):
             is_waiting = outriscv.func_ztry_step(
                 machine, Integer.fromint(step_no), wait_steps_remaining == 0
             )
+            if jit.we_are_jitted():
+                disassemble_current_inst(prev_pc, machine)
             if is_waiting:
                 if wait_steps_remaining == 0:
                     wait_steps_remaining = g.max_time_to_wait

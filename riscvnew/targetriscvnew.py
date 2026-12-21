@@ -24,6 +24,7 @@ zconfig_is_valid
 zgenerate_dts
 zext_decode
 zext_decode_compressed
+zassembly_forwards
 """.split()
 
 
@@ -60,6 +61,8 @@ def _make_code(rv64=True):
         entrypoints=ENTRYPOINTS,
         config_schema=read("config", "schema_%s.json" % width),
         fixed_config=read("config", "fixed_%s.json" % width),
+        # the support code uses it to show the instructions in JIT traces
+        keep_instr_announce=True,
     )
     with open(outfile(rv64), "w") as f:
         f.write(res)

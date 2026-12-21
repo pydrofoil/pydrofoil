@@ -426,6 +426,7 @@ regen-riscvnew-ir-files: sail-riscv/model/riscv.sail_project jibplugin/plugin.cm
 		--isla-preserve config_is_valid --isla-preserve ext_decode \
 		--isla-preserve ext_decode_compressed --isla-preserve set_pc_reset_address \
 		--isla-preserve enable_htif --isla-preserve generate_dts \
+		--isla-preserve assembly_forwards \
 		--config ${PWD}/riscvnew/config/fixed_RV64.json \
 		--output-schema ${PWD}/riscvnew/config/schema_RV64.json \
 		--all-modules riscv.sail_project -o ${PWD}/riscvnew/riscv_model_RV64

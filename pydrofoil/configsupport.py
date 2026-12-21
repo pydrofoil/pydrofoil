@@ -46,6 +46,12 @@ def check(json, schema, fixed):
         raise ConfigError(errors)
 
 
+def unknown_settings(json, schema):
+    """ The paths of the settings in json that the schema doesn't know, most
+    likely misspelled. """
+    return configschema.find_unknown_keys(schema, json)
+
+
 def merge(base, override, path=""):
     """ Return base with the settings of override replacing those in base,
     like --config-override of the C++ emulator of sail-riscv: objects are

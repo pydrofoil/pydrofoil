@@ -497,6 +497,9 @@ def load_config(schema, fixed, default_config, config_file, overrides):
             override = configsupport.parse(read_file(fn))
             json = configsupport.merge(json, override)
         configsupport.check(json, schema, fixed)
+        for path in configsupport.unknown_settings(json, schema):
+            print "warning: unknown configuration setting '%s', ignored" % (
+                path, )
     except configsupport.ConfigError as e:
         print "invalid configuration:"
         for error in e.errors:

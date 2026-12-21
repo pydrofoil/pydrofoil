@@ -3,7 +3,8 @@ import os
 import pytest
 
 from pydrofoil.configschema import (
-    check_schema, validate, find_schema, get_limits, json_equal
+    check_schema, validate, find_schema, get_limits, json_equal,
+    find_unknown_keys,
 )
 from pydrofoil.jsonparser import loads
 
@@ -166,3 +167,38 @@ def test_rpython():
 
     assert interpret(f, [1]) == 0
     assert interpret(f, [0]) == 3
+
+
+def unknown(old=None, new=None):
+    source = GOOD
+    if old is not None:
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    return find_unknown_keys(SCHEMA, loads(source))
+
+
+def test_unknown_keys():
+    # memory.default_region.Some.len and .value are known through the
+    # alternative of a oneOf that matches
+    assert unknown() == []
+    # validate doesn't complain about these, the objects allow other keys
+    assert unknown('"supported": true', '"suported": true') == ["ext.D.suported"]
+    assert errors('"supported": true', '"supported": true, "x": 1') == []
+    assert unknown('"supported": true', '"supported": true, "x": 1') == ["ext.D.x"]
+    assert unknown('"grain": 10,', '"grain": 10, "grian": 1,') == ["memory.grian"]
+    assert unknown('"memory": {', '"memroy": {}, "memory": {') == ["memroy"]
+    # in arrays
+    assert unknown('"size": 1,', '"size": 1, "sise": 1,') == ["memory.regions[1].sise"]
+
+
+def test_unknown_keys_rpython():
+    from rpython.rtyper.test.test_llinterp import interpret
+
+    bad = GOOD.replace('"supported": true', '"suported": true')
+
+    def f(which):
+        schema = loads(SCHEMA_SOURCE)
+        return len(find_unknown_keys(schema, loads(GOOD if which else bad)))
+
+    assert interpret(f, [1]) == 0
+    assert interpret(f, [0]) == 1

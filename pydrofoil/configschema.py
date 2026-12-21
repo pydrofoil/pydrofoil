@@ -188,7 +188,12 @@ class Validator(object):
         properties = schema.get_dict_value("properties")
         if properties is None:
             return
-        no_others = schema.get_dict_value("additionalProperties") is not None
+        additional = schema.get_dict_value("additionalProperties")
+        no_others = (
+            additional is not None
+            and additional.is_bool
+            and not additional.value_bool()
+        )
         for key in _sorted_keys(dct):
             subschema = properties.get_dict_value(key)
             if subschema is not None:
@@ -294,6 +299,66 @@ def validate(schema, fixed, value):
     validator.validate_fixed(fixed, value)
     validator.validate(schema, value)
     return validator.errors
+
+
+def find_unknown_keys(schema, value):
+    """ Return the paths of the keys of objects in value that the schema
+    doesn't know. Most objects of sail-riscv's schema allow any keys, so
+    validate doesn't report a misspelled setting. """
+    res = []
+    _find_unknown_keys(schema, value, "", res)
+    return res
+
+
+def _applicable_schemas(schema, value, res):
+    """ Collect the schema and the parts of it that apply to value: all of
+    allOf, the alternatives of anyOf and oneOf that value matches. """
+    res.append(schema)
+    subschemas = schema.get_dict_value("allOf")
+    if subschemas is not None:
+        for subschema in subschemas.value_array():
+            _applicable_schemas(subschema, value, res)
+    _applicable_alternatives(schema.get_dict_value("anyOf"), value, res)
+    _applicable_alternatives(schema.get_dict_value("oneOf"), value, res)
+
+
+def _applicable_alternatives(subschemas, value, res):
+    if subschemas is None:
+        return
+    for subschema in subschemas.value_array():
+        if is_valid(subschema, value):
+            _applicable_schemas(subschema, value, res)
+
+
+def _find_unknown_keys(schema, value, path, res):
+    schemas = []
+    _applicable_schemas(schema, value, schemas)
+    if value.is_object:
+        has_properties = False
+        schemas_by_key = {}
+        for subschema in schemas:
+            properties = subschema.get_dict_value("properties")
+            if properties is None:
+                continue
+            has_properties = True
+            dct = properties.value_object()
+            for key in dct:
+                schemas_by_key.setdefault(key, []).append(dct[key])
+        dct = value.value_object()
+        for key in _sorted_keys(dct):
+            keypath = _subpath(path, key)
+            if key in schemas_by_key:
+                for subschema in schemas_by_key[key]:
+                    _find_unknown_keys(subschema, dct[key], keypath, res)
+            elif has_properties and keypath not in res:
+                res.append(keypath)
+    elif value.is_array:
+        for subschema in schemas:
+            items = subschema.get_dict_value("items")
+            if items is None:
+                continue
+            for index, item in enumerate(value.value_array()):
+                _find_unknown_keys(items, item, "%s[%d]" % (path, index), res)
 
 
 # ____________________________________________________________

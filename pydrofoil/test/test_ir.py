@@ -5154,3 +5154,36 @@ def test_dont_inline_field_access_with_function_name():
     codegen.inlinable_functions = {'ztrap': trapgraph}
     inline(graph, codegen)
     assert graph.startblock.operations == [i2]
+
+
+def test_int_to_int64_of_shift_and_add():
+    # int_to_int64(8 * i + 7), the index of the highest bit of a byte
+    i = Argument('i', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@shl_int_i_i_wrapped_res', [i, MachineIntConstant(3)], Int(), None, None)
+    i2 = block0.emit(Operation, '@add_o_i_wrapped_res', [i1, MachineIntConstant(7)], Int(), None, None)
+    i3 = block0.emit(Operation, 'int_to_int64', [i2], MachineInt(), None, 'zz4')
+    block0.next = Return(i3)
+    graph = Graph('f', [i], block0)
+    check_optimize(graph, '''
+i = Argument('i', MachineInt())
+block0 = Block()
+i1 = block0.emit(Operation, '@shl_int_i_i_must_fit', [i, MachineIntConstant(3)], MachineInt(), None, None)
+i2 = block0.emit(Operation, '@add_i_i_must_fit', [i1, MachineIntConstant(7)], MachineInt(), None, 'zz4')
+block0.next = Return(i2, None)
+graph = Graph('f', [i], block0)
+''')
+
+
+def test_int_to_int64_of_shift_and_too_big_add():
+    # 8 * i + 8 can fit when 8 * i doesn't, so the add stays an Integer one
+    i = Argument('i', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@shl_int_i_i_wrapped_res', [i, MachineIntConstant(3)], Int(), None, None)
+    i2 = block0.emit(Operation, '@add_o_i_wrapped_res', [i1, MachineIntConstant(8)], Int(), None, None)
+    i3 = block0.emit(Operation, 'int_to_int64', [i2], MachineInt(), None, 'zz4')
+    block0.next = Return(i3)
+    graph = Graph('f', [i], block0)
+    optimize(graph, fakecodegen)
+    names = [op.name for op in block0.operations]
+    assert '@add_o_i_wrapped_res' in names

@@ -2996,10 +2996,37 @@ class LocalOptimizer(BaseOptimizer):
                 op.varname_hint,
             )
 
+        name = self._builtinname(arg0.name)
         if (
-            not isinstance(arg0, Operation)
-            or self._builtinname(arg0.name) != "int64_to_int"
+            arg0.name == "@add_o_i_wrapped_res"
+            and isinstance(arg0.args[0], Operation)
+            and arg0.args[0].name == "@shl_int_i_i_wrapped_res"
+            and isinstance(arg0.args[1], MachineIntConstant)
+            and isinstance(arg0.args[0].args[1], MachineIntConstant)
+            and 0 <= arg0.args[0].args[1].number < 64
+            and 0 <= arg0.args[1].number < 2 ** arg0.args[0].args[1].number
         ):
+            # int_to_int64((i << k) + c) with 0 <= c < 2 ** k, e.g. the index
+            # of the highest bit of a byte, 8 * i + 7. like for the anticipated
+            # casts, the cast means that the sum fits into a machine int. then
+            # i << k fits too: it's a multiple of 2 ** k, and so are the limits
+            # of machine ints
+            shlop = arg0.args[0]
+            shifted = self.newop(
+                "@shl_int_i_i_must_fit",
+                [shlop.args[0], shlop.args[1]],
+                types.MachineInt(),
+                shlop.sourcepos,
+                shlop.varname_hint,
+            )
+            return self.newop(
+                "@add_i_i_must_fit",
+                [shifted, arg0.args[1]],
+                types.MachineInt(),
+                op.sourcepos,
+                op.varname_hint,
+            )
+        if name != "int64_to_int":
             return
         return arg0.args[0]
 

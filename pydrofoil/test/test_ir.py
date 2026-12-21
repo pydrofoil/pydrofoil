@@ -5249,3 +5249,41 @@ i4 = block0.emit(Operation, '@lteq_add4_unsigned_bv64_i', [a, w, c, d], Bool(), 
 block0.next = Return(i4, None)
 graph = Graph('f', [a, w, c, d], block0)
 ''')
+
+
+def _struct_with_field_reads(extra_use):
+    styp = Struct('S', ('f', 'g'), (MachineInt(), MachineInt()))
+    x = Argument('x', MachineInt())
+    y = Argument('y', MachineInt())
+    block0 = Block()
+    c = block0.emit(StructConstruction, 'S', [x, y], styp, None, None)
+    block0.emit(Operation, 'zsome_function', [c], Unit(), None, None)
+    extra_use(block0, c)
+    r = block0.emit(FieldAccess, 'f', [c], MachineInt(), None, None)
+    block0.next = Return(r)
+    return Graph('f', [x, y], block0), x, block0
+
+
+def test_field_of_struct_construction():
+    graph, x, block0 = _struct_with_field_reads(lambda block, c: None)
+    optimize(graph, fakecodegen)
+    # calls can't change the struct
+    assert block0.next.value is x
+
+
+def test_field_of_struct_construction_with_write():
+    def write(block, c):
+        block.emit(FieldWrite, 'f', [c, MachineIntConstant(5)], Unit(), None, None)
+    graph, x, block0 = _struct_with_field_reads(write)
+    optimize(graph, fakecodegen)
+    assert block0.next.value is not x
+
+
+def test_field_of_struct_construction_aliased_by_union():
+    utyp = Union('U', ('SomeS', ), (Struct('S', ('f', 'g'), (MachineInt(), MachineInt())), ))
+    def alias(block, c):
+        u = block.emit(Operation, 'SomeS', [c], utyp, None, None)
+        block.emit(Operation, 'zother_function', [u], Unit(), None, None)
+    graph, x, block0 = _struct_with_field_reads(alias)
+    optimize(graph, fakecodegen)
+    assert block0.next.value is not x

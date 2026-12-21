@@ -2461,6 +2461,9 @@ def shift_amount(num):
 
 
 class LocalOptimizer(BaseOptimizer):
+    # cache of _struct_construction_unaliased, made on first use
+    _unaliased_constructions = None
+
     def _should_fit_machine_int(self, op):
         anticipated = self.anticipated_casts.get(self.current_block, set())
         return (op, types.MachineInt()) in anticipated
@@ -2555,6 +2558,51 @@ class LocalOptimizer(BaseOptimizer):
                 self.newoperations.pop()
                 self.newoperations.insert(0, phi)
                 return phi
+
+    def _optimize_FieldAccess(self, op, block, index):
+        # reading a field of a struct that was constructed in this graph. a
+        # struct can change only by a FieldWrite to it, or to an alias of it.
+        # calls can't change it, structs are values in Sail
+        (arg,) = self._args(op)
+        if not isinstance(arg, StructConstruction):
+            return None
+        if not self._struct_construction_unaliased(arg):
+            return None
+        fieldindex = arg.resolved_type.names.index(op.name)
+        value = self._get_op_replacement(arg.args[fieldindex])
+        if value.resolved_type is not op.resolved_type:
+            return None
+        return value
+
+    def _struct_construction_unaliased(self, construction):
+        if self._unaliased_constructions is None:
+            self._unaliased_constructions = {}
+        cache = self._unaliased_constructions
+        res = cache.get(construction, None)
+        if res is not None:
+            return res
+        res = True
+        for block in self.graph.iterblocks():
+            for op in block.operations:
+                if op is None or construction not in op.getargs():
+                    continue
+                if isinstance(op, FieldAccess) and op.args[0] is construction:
+                    continue
+                if isinstance(op, StructCopy):
+                    continue
+                if type(op) is Operation and not op.is_union_creation():
+                    continue  # a call. (a union would be an alias)
+                res = False
+                break
+            if not res:
+                break
+            if construction in block.next.getargs() and not isinstance(
+                block.next, Return
+            ):
+                res = False
+                break
+        cache[construction] = res
+        return res
 
     def _optimize_Operation(self, op, block, index):
         if (

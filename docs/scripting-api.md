@@ -8,6 +8,11 @@ a scripting API using the [PyPy](https://pypy.org) Python interpreter. So far
 this is only enabled for the RISC-V models (but can in principle also be added
 for the other CPUs, given a small amount of effort).
 
+This page describes the plugin for the old RISC-V model. The plugin for the
+[new RISC-V model](riscvnew.md) has the same API, except for the configuration
+and a few other differences, see the section "Scripting with PyPy" on that
+page.
+
 ## Introduction to the API
 
 ### Basics of running the simulated CPU

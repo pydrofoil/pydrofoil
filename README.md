@@ -14,6 +14,10 @@ compiler](https://www3.hhu.de/stups/downloads/pdf/BoCuFiRi09_246.pdf) and
 reuses all its optimizations, backends, etc. The emulator is complete enough to
 [boot](https://docs.pydrofoil.org/en/latest/using_pydrofoil.html#booting-linux-under-pydrofoil)
 (an old version of) Linux up to the login prompt.
+There is also an emulator for the [current version of the
+model](https://docs.pydrofoil.org/en/latest/riscvnew.html) (sail-riscv 0.17.1),
+which is configured at startup with a JSON file like sail-riscv's own emulator.
+It will replace the older one.
 
 It also contains an even more experimental emulator for Aarch64 version 9.4,
 based on the [Sail ARM ISA model](https://github.com/rems-project/sail-arm),

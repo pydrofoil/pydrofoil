@@ -387,15 +387,15 @@ def make_runner(outriscv, name="rv64"):
         outriscv.func_zinit_model(machine, "")
         outriscv.func_zinit_boot_requirements(machine, ())
 
-    def run(machine, insn_limit=0):
+    def run(machine, insn_limit=0, insn_cnt=0):
         """ The main loop, like run_sail in c_emulator/riscv_sim.cpp. Returns
-        the number of instructions that were executed. The clock tick is a
-        loop iteration of its own, so that the JIT sees it as a separate
-        green "instruction". """
+        the number of instructions that were executed, and the number of
+        instructions since the last clock tick (to continue with, the plugin
+        runs the loop many times). The clock tick is a loop iteration of its
+        own, so that the JIT sees it as a separate green "instruction". """
         g = machine.g
         wait_steps_remaining = 0
         step_no = 0
-        insn_cnt = 0
         tick = False
         while 1:
             driver.jit_merge_point(
@@ -405,6 +405,8 @@ def make_runner(outriscv, name="rv64"):
             if machine._reg_zhtif_done or (
                 insn_limit != 0 and step_no >= insn_limit
             ):
+                if tick:
+                    outriscv.func_ztick_clock(machine, ())
                 break
             if tick:
                 outriscv.func_ztick_clock(machine, ())
@@ -442,7 +444,7 @@ def make_runner(outriscv, name="rv64"):
                     g=g, step_no=step_no, insn_cnt=insn_cnt,
                     wait_steps_remaining=wait_steps_remaining,
                     machine=machine)
-        return step_no
+        return step_no, insn_cnt
 
     return Machine, init_model, run
 
@@ -576,7 +578,7 @@ def get_main(outriscv, default_config):
         if tohost < 0:
             print "Unable to locate tohost symbol; disabling HTIF."
         init_model(machine, entry, tohost)
-        steps = run(machine, limit)
+        steps, _ = run(machine, limit)
         if machine._reg_zhtif_done:
             code = machine._reg_zhtif_exit_code
             if code == 0:

@@ -1552,6 +1552,7 @@ def _bare_optimize(graph, codegen):
     res = merge_phi_blocks(graph, codegen) or res
     res = fix_union_check_switch(graph, codegen) or res
     res = localopt(graph, codegen, do_double_casts=False) or res
+    res = push_from_bytes_le_into_phis(graph, codegen) or res
     res = remove_empty_blocks(graph, codegen) or res
     res = swap_not(graph, codegen) or res
     res = optimize_with_range_info(graph, codegen) or res
@@ -1575,6 +1576,21 @@ def localopt(graph, codegen, do_double_casts=True):
     return LocalOptimizer(graph, codegen, do_double_casts).optimize()
 
 
+# functions of the Sail library that have no effects (when the types of their
+# arguments are right, which Sail guarantees)
+PURE_SAIL_LIBRARY_FUNCTIONS = {"zto_bytes_le", "zfrom_bytes_le"}
+
+
+def called_sail_function(codegen, name):
+    """ The name of the Sail function that an operation with this name calls,
+    or None. For specialized copies of a function, that's the name of the
+    original function. """
+    graph = getattr(codegen, "all_graph_by_name", {}).get(name)
+    if graph is None:
+        return None
+    return graph.specialized_from or graph.name
+
+
 @repeat
 def remove_dead(graph, codegen):
     def can_remove_op(op):
@@ -1585,6 +1601,12 @@ def remove_dead(graph, codegen):
         if op.name == "@eq":
             return True
         if op.is_union_creation():
+            return True
+        if (
+            type(op) is Operation
+            and called_sail_function(codegen, op.name)
+            in PURE_SAIL_LIBRARY_FUNCTIONS
+        ):
             return True
         return type(op) is Operation and builtin_is_pure(op.name, codegen)
 
@@ -1610,6 +1632,71 @@ def remove_dead(graph, codegen):
             changed = True
             block.operations[:] = operations
     return changed
+
+
+@repeat
+def push_from_bytes_le_into_phis(graph, codegen):
+    """ from_bytes_le(n, phi(a, b, ...)) -> phi(from_bytes_le(n, a), ...), so
+    that the round trip from_bytes_le(n, to_bytes_le(n, x)) becomes visible.
+    That happens when sail_mem_read is inlined into read_ram: the bytes come
+    from to_bytes_le, or are empty if the size is not positive. Only done if
+    the phi has no other use, if at least one of the values of the phi comes
+    from to_bytes_le with the same size, and if every previous block goes on
+    to this block only, so that no path does more work than before. """
+    uses = defaultdict(int)
+    for block in graph.iterblocks():
+        for op in block.operations:
+            for arg in op.getargs():
+                uses[arg] += 1
+        for arg in block.next.getargs():
+            uses[arg] += 1
+    replacements = {}
+    for block in graph.iterblocks():
+        for index, op in enumerate(block.operations):
+            if type(op) is not Operation or len(op.args) != 2:
+                continue
+            if called_sail_function(codegen, op.name) != "zfrom_bytes_le":
+                continue
+            n, phi = op.args
+            if not isinstance(phi, Phi) or phi not in block.operations:
+                continue
+            if uses[phi] != 1 or n in block.operations:
+                continue
+            # only if at least one of the copies folds away
+            if not any(
+                type(value) is Operation
+                and len(value.args) == 2
+                and value.args[0] is n
+                and called_sail_function(codegen, value.name) == "zto_bytes_le"
+                for value in phi.prevvalues
+            ):
+                continue
+            if not all(
+                isinstance(prevblock.next, Goto)
+                for prevblock in phi.prevblocks
+            ):
+                continue
+            newvalues = []
+            for prevblock, value in zip(phi.prevblocks, phi.prevvalues):
+                newop = Operation(
+                    op.name,
+                    [n, value],
+                    op.resolved_type,
+                    op.sourcepos,
+                    op.varname_hint,
+                )
+                prevblock.operations.append(newop)
+                newvalues.append(newop)
+            newphi = Phi(phi.prevblocks[:], newvalues, op.resolved_type)
+            block.operations[block.operations.index(phi)] = newphi
+            block.operations[index] = None
+            replacements[op] = newphi
+    if not replacements:
+        return False
+    for block in graph.iterblocks():
+        block.operations = [op for op in block.operations if op is not None]
+    graph.replace_ops(replacements)
+    return True
 
 
 @repeat
@@ -2559,6 +2646,28 @@ class LocalOptimizer(BaseOptimizer):
                 self.newoperations.insert(0, phi)
                 return phi
 
+    def _optimize_from_bytes_le(self, op):
+        # from_bytes_le(n, to_bytes_le(n, x)) -> x. x has 8 * n bits, Sail's
+        # types guarantee that
+        if len(op.args) != 2:
+            return None
+        n, value = self._args(op)
+        if type(value) is not Operation or len(value.args) != 2:
+            return None
+        if called_sail_function(self.codegen, value.name) != "zto_bytes_le":
+            return None
+        m, x = [self._get_op_replacement(arg) for arg in value.args]
+        if not (
+            n is m
+            or isinstance(n, (MachineIntConstant, IntConstant))
+            and isinstance(m, (MachineIntConstant, IntConstant))
+            and n.number == m.number
+        ):
+            return None
+        if x.resolved_type is op.resolved_type:
+            return x
+        return self.newcast(x, op.resolved_type)
+
     def _optimize_FieldAccess(self, op, block, index):
         # reading a field of a struct that was constructed in this graph. a
         # struct can change only by a FieldWrite to it, or to an alias of it.
@@ -2633,6 +2742,10 @@ class LocalOptimizer(BaseOptimizer):
                 op.varname_hint,
             )
         name = name.lstrip("$@")
+        if called_sail_function(self.codegen, op.name) == "zfrom_bytes_le":
+            res = self._optimize_from_bytes_le(op)
+            if res is not None:
+                return res
         meth = getattr(self, "optimize_%s" % name, None)
         if meth:
             try:

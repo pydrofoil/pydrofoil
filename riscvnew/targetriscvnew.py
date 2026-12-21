@@ -28,6 +28,19 @@ zassembly_forwards
 """.split()
 
 
+# The memory access functions of Sail's concurrency interface. They have only
+# one caller each, read_ram and write_ram, and inlining them there lets the
+# optimizer see that the bytes of a memory access are put back together right
+# after splitting them up.
+INLINE = {"zsail_mem_read", "zsail_mem_write"}
+
+
+def should_inline(name):
+    if name in INLINE:
+        return True
+    return None
+
+
 def read(*path):
     with open(os.path.join(thisdir, *path)) as f:
         return f.read()
@@ -59,6 +72,7 @@ def _make_code(rv64=True):
         SUPPORT_CODE,
         PROMOTED_REGISTERS,
         entrypoints=ENTRYPOINTS,
+        should_inline=should_inline,
         config_schema=read("config", "schema_%s.json" % width),
         fixed_config=read("config", "fixed_%s.json" % width),
         # the support code uses it to show the instructions in JIT traces

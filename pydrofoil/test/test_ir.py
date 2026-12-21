@@ -5287,3 +5287,102 @@ def test_field_of_struct_construction_aliased_by_union():
     graph, x, block0 = _struct_with_field_reads(alias)
     optimize(graph, fakecodegen)
     assert block0.next.value is not x
+
+
+class BytesCodeGen(FakeCodeGen):
+    def __init__(self):
+        self.all_graph_by_name = {}
+        for name in ('zto_bytes_le', 'zfrom_bytes_le'):
+            block = Block()
+            block.next = Return(UnitConstant.UNIT)
+            graph = Graph(name + '_specialized_i_o', [], block)
+            graph.specialized_from = name
+            self.all_graph_by_name[graph.name] = graph
+
+
+def test_from_bytes_le_of_to_bytes_le():
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    x = Argument('x', GenericBitVector())
+    block0 = Block()
+    b = block0.emit(Operation, 'zto_bytes_le_specialized_i_o', [n, x], Vec(SmallFixedBitVector(8)), None, None)
+    r = block0.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, b], GenericBitVector(), None, None)
+    block0.next = Return(r)
+    graph = Graph('f', [n, x], block0)
+    optimize(graph, codegen)
+    assert block0.next.value is x
+    assert block0.operations == []  # the unused to_bytes_le is gone too
+
+
+def test_from_bytes_le_of_to_bytes_le_other_size():
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    m = Argument('m', MachineInt())
+    x = Argument('x', GenericBitVector())
+    block0 = Block()
+    b = block0.emit(Operation, 'zto_bytes_le_specialized_i_o', [m, x], Vec(SmallFixedBitVector(8)), None, None)
+    r = block0.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, b], GenericBitVector(), None, None)
+    block0.next = Return(r)
+    graph = Graph('f', [n, m, x], block0)
+    optimize(graph, codegen)
+    assert block0.next.value is r
+
+
+def test_from_bytes_le_of_phi_of_to_bytes_le():
+    # the shape of read_ram after inlining sail_mem_read
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    x = Argument('x', GenericBitVector())
+    empty = Argument('empty', Vec(SmallFixedBitVector(8)))
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    cond = block0.emit(Operation, '@gt', [n, MachineIntConstant(0)], Bool(), None, None)
+    block0.next = ConditionalGoto(cond, block1, block2)
+    b = block1.emit(Operation, 'zto_bytes_le_specialized_i_o', [n, x], Vec(SmallFixedBitVector(8)), None, None)
+    block1.next = Goto(block3)
+    block2.emit(Operation, 'zsomething', [], Unit(), None, None)
+    block2.next = Goto(block3)
+    p = block3.emit_phi([block1, block2], [b, empty], Vec(SmallFixedBitVector(8)))
+    r = block3.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, p], GenericBitVector(), None, None)
+    block3.next = Return(r)
+    graph = Graph('f', [n, x, empty], block0)
+    optimize(graph, codegen)
+    graph.check()
+    # the path with the bytes of x returns x, the other one still converts
+    ops = [op for op, _ in graph.iterblockops()]
+    names = [op.name for op in ops if type(op) is Operation]
+    assert 'zto_bytes_le_specialized_i_o' not in names
+    assert names.count('zfrom_bytes_le_specialized_i_o') == 1
+    (frombytes, ) = [op for op in ops if type(op) is Operation and op.name == 'zfrom_bytes_le_specialized_i_o']
+    assert frombytes.args == [n, empty]
+    phis = [op for op in ops if isinstance(op, Phi)]
+    assert len(phis) == 1
+    assert set(phis[0].prevvalues) == {x, frombytes}
+
+
+def test_from_bytes_le_of_phi_without_to_bytes_le():
+    # nothing would fold, so the call isn't copied into the previous blocks
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    a = Argument('a', Vec(SmallFixedBitVector(8)))
+    b = Argument('b', Vec(SmallFixedBitVector(8)))
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    cond = block0.emit(Operation, '@gt', [n, MachineIntConstant(0)], Bool(), None, None)
+    block0.next = ConditionalGoto(cond, block1, block2)
+    block1.emit(Operation, 'zsomething', [], Unit(), None, None)
+    block1.next = Goto(block3)
+    block2.emit(Operation, 'zsomething_else', [], Unit(), None, None)
+    block2.next = Goto(block3)
+    p = block3.emit_phi([block1, block2], [a, b], Vec(SmallFixedBitVector(8)))
+    r = block3.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, p], GenericBitVector(), None, None)
+    block3.next = Return(r)
+    graph = Graph('f', [n, a, b], block0)
+    optimize(graph, codegen)
+    ops = [op for op, _ in graph.iterblockops()]
+    calls = [op for op in ops if type(op) is Operation and op.name == 'zfrom_bytes_le_specialized_i_o']
+    assert calls == [r]

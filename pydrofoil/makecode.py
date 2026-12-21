@@ -283,6 +283,7 @@ class Codegen(specialize.FixpointSpecializer):
         )
         self.let_values = {}
         self.config = None  # set if the model has a runtime configuration
+        self.keep_instr_announce = False
         # (graphs, funcs, args, kwargs) to emit at the end
         self._all_graphs = []
         self._effect_infos = None
@@ -700,11 +701,13 @@ def parse_and_make_code(
     entrypoints=None,
     config_schema=None,
     fixed_config=None,
+    keep_instr_announce=False,
 ):
     """ config_schema and fixed_config are only needed for models that have a
     runtime configuration. They are strings with the JSON schema that Sail
     generates for the model, and with the values that were already fixed when
-    the IR was generated. """
+    the IR was generated. Calls of instr_announce are removed, unless
+    keep_instr_announce is true. """
     from pydrofoil.infer import infer
     from pydrofoil.configcode import ConfigCodegen, uses_config
 
@@ -720,6 +723,7 @@ def parse_and_make_code(
         should_inline=should_inline,
         entrypoints=entrypoints,
     )
+    c.keep_instr_announce = keep_instr_announce
     if uses_config(s, ast):
         c.config = ConfigCodegen(c, ast, config_schema, fixed_config)
     with c.emit_code_type("declarations"):

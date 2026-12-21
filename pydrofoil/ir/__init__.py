@@ -4895,6 +4895,8 @@ class LocalOptimizer(BaseOptimizer):
         return UnitConstant.UNIT
 
     def optimize_instr_announce(self, op):
+        if getattr(self.codegen, "keep_instr_announce", False):
+            return None
         return UnitConstant.UNIT
 
     def optimize_packed_field_cast_smallfixedbitvector(self, op):

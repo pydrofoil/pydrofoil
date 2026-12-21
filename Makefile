@@ -16,7 +16,8 @@ riscv/riscv-tests/rv64ui-p-addi: ## Download the riscv-tests that sail-riscv use
 	curl -fL https://github.com/riscv-software-src/sail-riscv-tests/releases/download/$(strip $(RISCV_TESTS_VERSION))/riscv-tests.tar.gz | tar xz -C riscv/riscv-tests
 
 .PHONY: riscv-tests
-riscv-tests: pypy_binary/bin/python pydrofoil-riscv riscv/riscv-tests/rv64ui-p-addi ## Run the riscv-tests
+riscv-tests: pypy_binary/bin/python riscv/riscv-tests/rv64ui-p-addi ## Run the riscv-tests with ./pydrofoil-riscv (build it first)
+	@test -x pydrofoil-riscv || (echo "./pydrofoil-riscv doesn't exist, build it with 'make pydrofoil-riscv'"; exit 1)
 	./pypy_binary/bin/python riscv/run_tests.py
 
 sail-riscv/model/riscv.sail_project: ## Clone the sail-riscv submodule
@@ -48,7 +49,7 @@ regen-riscv-ir-files: sail-riscv/model/riscv.sail_project jibplugin/plugin.cmxs 
 		|| exit 1; \
 	done
 
-pydrofoil-test: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o ## Run the pydrofoil implementation-level unit tests
+pydrofoil-test: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscv/riscv_model_RV64.ir riscv/riscv_model_RV32.ir ## Run the pydrofoil implementation-level unit tests
 	./pypy_binary/bin/python pypy2/pytest.py -v pydrofoil/ riscv/
 
 pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o:

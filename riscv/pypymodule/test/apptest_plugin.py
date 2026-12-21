@@ -228,7 +228,8 @@ def test_device_tree_source():
     assert "rv64i" in dts
 
 
-def test_linux():
+def test_run_with_dtb():
+    # runs only the start of the bbl, it doesn't boot on this configuration
     cpu = _pydrofoil.RISCV64()
     dtb = make_dtb(cpu)
     cpu = _pydrofoil.RISCV64(linuxbbl, dtb=dtb)

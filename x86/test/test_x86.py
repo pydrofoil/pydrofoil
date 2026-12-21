@@ -181,6 +181,16 @@ def test_div64(machine, high, low, divisor):
         assert machine._reg_zGPR[RDX] == dividend % divisor
 
 
+def test_rdrand_rdseed(machine):
+    # the externs return a tuple (value, carry flag)
+    # rdrand rax; setc bl; rdseed rcx; setc dl; hlt
+    code = ("\x48\x0f\xc7\xf0\x0f\x92\xc3"
+            "\x48\x0f\xc7\xf9\x0f\x92\xc2\xf4")
+    assert run(machine, code, rbx=0, rdx=0) == RUN_HALTED
+    assert machine._reg_zGPR[RBX] == 1
+    assert machine._reg_zGPR[RDX] == 1
+
+
 def test_sse_integer(machine):
     # movq xmm0, rax; movq xmm1, rbx; paddq xmm0, xmm1; punpcklqdq xmm0, xmm0;
     # movups [0x20000], xmm0; hlt

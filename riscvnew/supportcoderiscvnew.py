@@ -7,6 +7,7 @@ import os
 from pydrofoil.supportcode import *
 from pydrofoil.supportcode import Globals as BaseGlobals
 from pydrofoil.supportcode import _platform_write_mem_slowpath
+from pydrofoil.supportcode import _platform_read_mem_slowpath
 from pydrofoil import configsupport, elf, softfloat
 
 from rpython.rlib import objectmodel, jit
@@ -92,6 +93,21 @@ def _write_mem(machine, req, addr_size, addr, n, data):
     ):
         g.reservation_valid = False
     return True
+
+
+
+@unwrap("o o o i")
+def read_mem_ifetch(machine, read_kind, addr_size, addr, n):
+    """ Like the general one, but the fetched bits are promoted, so that the
+    JIT can decode the instruction while tracing. """
+    assert addr_size in (64, 32)
+    mem = jit.promote(machine.g).mem
+    addr = addr.touint()
+    if n == 1 or n == 2 or n == 4 or n == 8:
+        res = jit.promote(mem.read(addr, n, executable_flag=True))
+        return bitvector.SmallBitVector(n * 8, res)
+    else:
+        return _platform_read_mem_slowpath(machine, mem, read_kind, addr, n)
 
 
 # load reservations
@@ -264,10 +280,69 @@ def load_dtb(machine, json, fn):
         mem.write(addr + r_uint(i), 1, r_uint(ord(data[i])))
 
 
+# Generated functions whose loops the JIT may unroll: they only loop over
+# things that are constant in a trace (the misaligned parts of an access, the
+# PMP entries, the trigger objects of the configuration). Without this, the JIT
+# doesn't look inside them, and e.g. every instruction fetch is a call.
+UNROLL_SAFE_PREFIXES = [
+    "zchecked_mem_read", "zchecked_mem_write", "zvmem_read_addr",
+    "zvmem_write_addr", "zmem_write_ea", "zpmpCheck",
+    "zfind_highest_priority_pending_trigger", "zfire_pending_before_triggers",
+    "zmatch_etrigger_triggers", "zmatch_icount_triggers",
+    "zmatch_itrigger_triggers", "zmatch_memory_triggers", "zupdate_triggers",
+    # memory accesses convert from and to lists of bytes of constant length
+    "zread_ram", "zwrite_ram", "zsail_mem_read", "zsail_mem_write",
+    "zto_bytes_le", "zfrom_bytes_le",
+]
+
+
+def mark_unroll_safe(outriscv):
+    for attrname in dir(outriscv):
+        name = attrname
+        if name.startswith("impl_"):  # the body of a pure function
+            name = name[len("impl_"):]
+        if not name.startswith("func_"):
+            continue
+        name = name[len("func_"):]
+        for prefix in UNROLL_SAFE_PREFIXES:
+            if name == prefix or name.startswith(prefix + "_"):
+                getattr(outriscv, attrname)._jit_unroll_safe_ = True
+                break
+
+
+# Structs of the configuration that the generated code never changes after
+# creating them: no register has their types, so copy_into never writes into an
+# existing instance. With immutable fields, the JIT can fold the lookup of the
+# memory region of constant addresses, e.g. of instruction fetches, and copies
+# can share the object, which saves the tracer a lot of work.
+IMMUTABLE_STRUCTS = ["Struct_zPMA_Region", "Struct_zPMA",
+                     "Struct_zPMAMisalignedExceptions"]
+
+
+def _make_copy_into_immutable():
+    # these structs are never changed, so a copy can share the object. there
+    # is no register of these types, so res is always None. one function per
+    # class, a shared one would merge the annotations of self
+    def copy_into(self, machine, res=None):
+        assert res is None
+        return self
+    return copy_into
+
+
+def mark_immutable_structs(outriscv):
+    for clsname in IMMUTABLE_STRUCTS:
+        cls = getattr(outriscv, clsname)
+        cls._immutable_fields_ = [info[0] for info in cls._field_info]
+        cls.copy_into = _make_copy_into_immutable()
+
+
 def make_runner(outriscv, name="rv64"):
     """ Return a Machine subclass for the JIT and the functions that
     initialize and run it, for the generated module outriscv. They are made
     here because RPython can't pass modules around. """
+
+    mark_unroll_safe(outriscv)
+    mark_immutable_structs(outriscv)
 
     def get_printable_location(pc, tick, insn_limit, g):
         if tick:
@@ -338,6 +413,10 @@ def make_runner(outriscv, name="rv64"):
             prev_pc = machine._reg_zPC
             jit.promote(machine._reg_zmstatus.zbits)
             jit.promote(machine._reg_zmisa.zbits)
+            # the memory regions of the configuration. the register is only
+            # written by init_model, promoting it makes the lookups of the
+            # region of constant addresses fold
+            jit.promote(machine._reg_zpma_regions)
             is_waiting = outriscv.func_ztry_step(
                 machine, Integer.fromint(step_no), wait_steps_remaining == 0
             )

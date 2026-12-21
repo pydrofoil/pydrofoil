@@ -5187,3 +5187,65 @@ def test_int_to_int64_of_shift_and_too_big_add():
     optimize(graph, fakecodegen)
     names = [op.name for op in block0.operations]
     assert '@add_o_i_wrapped_res' in names
+
+
+def test_unsigned_bv64_compare_with_constant():
+    x = Argument('x', SmallFixedBitVector(64))
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [x, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, 'gteq', [i1, IntConstant(4095)], Bool(), None, None)
+    block0.next = Return(i2)
+    graph = Graph('f', [x], block0)
+    check_optimize(graph, '''
+x = Argument('x', SmallFixedBitVector(64))
+block0 = Block()
+i1 = block0.emit(Operation, '@gteq_unsigned64', [x, SmallBitVectorConstant(0xfff, SmallFixedBitVector(64))], Bool(), None, None)
+block0.next = Return(i1, None)
+graph = Graph('f', [x], block0)
+''')
+
+
+def test_tmod_unsigned_bv64():
+    x = Argument('x', SmallFixedBitVector(64))
+    w = Argument('w', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [x, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, 'zz5i64zDzKz5i', [w], Int(), None, None)
+    i3 = block0.emit(Operation, 'tmod_int', [i1, i2], Int(), None, None)
+    i4 = block0.emit(Operation, 'eq_int', [i3, IntConstant(0)], Bool(), None, None)
+    block0.next = Return(i4)
+    graph = Graph('f', [x, w], block0)
+    check_optimize(graph, '''
+x = Argument('x', SmallFixedBitVector(64))
+w = Argument('w', MachineInt())
+block0 = Block()
+i2 = block0.emit(Operation, '@tmod_unsigned_bv64_i', [x, w], MachineInt(), None, None)
+i3 = block0.emit(Operation, '@eq', [i2, MachineIntConstant(0)], Bool(), None, None)
+block0.next = Return(i3, None)
+graph = Graph('f', [x, w], block0)
+''')
+
+
+def test_lteq_add4_unsigned_bv64_i():
+    # unsigned(a) + w <= unsigned(c) + unsigned(d), like in within_clint
+    a = Argument('a', SmallFixedBitVector(64))
+    w = Argument('w', MachineInt())
+    c = Argument('c', SmallFixedBitVector(64))
+    d = Argument('d', SmallFixedBitVector(64))
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [a, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, '@add_o_i_wrapped_res', [i1, w], Int(), None, None)
+    i3 = block0.emit(Operation, '@add_unsigned_bv64_unsigned_bv64_wrapped_res', [c, d], Int(), None, None)
+    i4 = block0.emit(Operation, 'lteq', [i2, i3], Bool(), None, None)
+    block0.next = Return(i4)
+    graph = Graph('f', [a, w, c, d], block0)
+    check_optimize(graph, '''
+a = Argument('a', SmallFixedBitVector(64))
+w = Argument('w', MachineInt())
+c = Argument('c', SmallFixedBitVector(64))
+d = Argument('d', SmallFixedBitVector(64))
+block0 = Block()
+i4 = block0.emit(Operation, '@lteq_add4_unsigned_bv64_i', [a, w, c, d], Bool(), None, None)
+block0.next = Return(i4, None)
+graph = Graph('f', [a, w, c, d], block0)
+''')

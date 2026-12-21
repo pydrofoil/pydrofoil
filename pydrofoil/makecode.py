@@ -127,6 +127,13 @@ class Codegen(specialize.FixpointSpecializer):
             "@lteq_add4_unsigned_bv64", "supportcode.lteq_add4_unsigned_bv64"
         )
         self.add_global(
+            "@lteq_add4_unsigned_bv64_i",
+            "supportcode.lteq_add4_unsigned_bv64_i",
+        )
+        self.add_global(
+            "@tmod_unsigned_bv64_i", "supportcode.tmod_unsigned_bv64_i"
+        )
+        self.add_global(
             "@sub_i_i_wrapped_res", "supportcode.sub_i_i_wrapped_res"
         )
         self.add_global("@sub_i_i_must_fit", "supportcode.sub_i_i_must_fit")

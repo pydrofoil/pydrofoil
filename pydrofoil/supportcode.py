@@ -851,6 +851,21 @@ def add_unsigned_bv64_unsigned_bv64_wrapped_res(machine, a, b):
 
 
 @purefunction
+def lteq_add4_unsigned_bv64_i(machine, a, b, c, d):
+    """ unsigned(a) + b <= unsigned(c) + unsigned(d), for 64 bit bitvectors a,
+    c, d and a machine int b """
+    if b >= 0:
+        x = a + r_uint(b)
+        y = c + d
+        if x >= a and y >= c:  # both unsigned adds don't overflow
+            return x <= y
+    # slow path, unlikely
+    x = bitvector.Integer.from_ruint(a).int_add(b)
+    y = bitvector.Integer.from_ruint(c).add(bitvector.Integer.from_ruint(d))
+    return x.le(y)
+
+
+@purefunction
 def lteq_add4_unsigned_bv64(machine, a, b, c, d):
     # returns a + b <= c + d, where a, b, c, d are 64 bit bvs, interpreted as unsigned ints
     x = a + b
@@ -958,6 +973,21 @@ def tdiv_int_i_i(machine, a, b):
 @objectmodel.specialize.argtype(1)
 def tmod_int(machine, ia, ib):
     return ia.tmod(ib)
+
+
+@purefunction
+def tmod_unsigned_bv64_i(machine, a, b):
+    """ tmod_int(unsigned(a), b) for a 64 bit bitvector a and a machine int b.
+    the result always fits: it's smaller than abs(b) <= 2 ** 63 """
+    if b > 0:
+        if b & (b - 1) == 0:
+            return intmask(a & r_uint(b - 1))
+        return intmask(a % r_uint(b))
+    if b == 0:
+        # whatever the general case does
+        return tmod_int(machine, Integer.from_ruint(a), Integer.fromint(b)).toint()
+    # the result of tmod has the sign of the dividend
+    return intmask(a % (r_uint(0) - r_uint(b)))
 
 
 @purefunction

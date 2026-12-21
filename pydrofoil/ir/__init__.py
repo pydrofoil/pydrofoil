@@ -3121,13 +3121,17 @@ class LocalOptimizer(BaseOptimizer):
 
     def _cmp_generic_optimization(self, op, arg0, arg1):
         assert arg0.resolved_type is arg1.resolved_type
-        if arg0.resolved_type is not types.MachineInt():
-            if (
-                isinstance(arg0, Operation)
-                and arg0.name == "@unsigned_bv_wrapped_res"
-                and isinstance(arg1, Operation)
-                and arg1.name == "@unsigned_bv_wrapped_res"
-            ):
+        if arg0.resolved_type is not types.MachineInt() and (
+            self._is_unsigned_bv64(arg0) or self._is_unsigned_bv64(arg1)
+        ):
+            # compare two unsigned 64 bit bitvectors, or one of them with a
+            # constant
+            try:
+                bvarg0 = self._extract_unsigned_bv64(arg0)
+                bvarg1 = self._extract_unsigned_bv64(arg1)
+            except NoMatchException:
+                pass
+            else:
                 newname = (
                     "@"
                     + self._builtinname(op.name).lstrip("@")
@@ -3135,7 +3139,7 @@ class LocalOptimizer(BaseOptimizer):
                 )
                 return self.newop(
                     newname,
-                    [arg0.args[0], arg1.args[0]],
+                    [bvarg0, bvarg1],
                     op.resolved_type,
                     op.sourcepos,
                     op.varname_hint,
@@ -3211,6 +3215,26 @@ class LocalOptimizer(BaseOptimizer):
                     op.sourcepos,
                     op.varname_hint,
                 )
+            if (
+                isinstance(arg0, Operation)
+                and arg0.name == "@add_o_i_wrapped_res"
+                and isinstance(arg1, Operation)
+                and arg1.name == "@add_unsigned_bv64_unsigned_bv64_wrapped_res"
+            ):
+                # unsigned(a) + b <= unsigned(c) + unsigned(d), e.g. the end of
+                # a memory access compared to the end of a memory region
+                try:
+                    bvarg = self._extract_unsigned_bv64(arg0.args[0])
+                except NoMatchException:
+                    pass
+                else:
+                    return self.newop(
+                        "@lteq_add4_unsigned_bv64_i",
+                        [bvarg, arg0.args[1]] + arg1.args,
+                        types.Bool(),
+                        op.sourcepos,
+                        op.varname_hint,
+                    )
             try:
                 arg0, arg1 = self._extract_machineint(
                     arg0
@@ -3934,6 +3958,14 @@ class LocalOptimizer(BaseOptimizer):
                 return self._make_int_to_int64(res)
         return res
 
+    def _is_unsigned_bv64(self, value):
+        return (
+            isinstance(value, Operation)
+            and value.name == "@unsigned_bv_wrapped_res"
+            and isinstance(value.args[1], MachineIntConstant)
+            and value.args[1].number == 64
+        )
+
     def _extract_unsigned_bv64(self, value):
         if (
             isinstance(value, Operation)
@@ -4398,6 +4430,22 @@ class LocalOptimizer(BaseOptimizer):
                     op.varname_hint,
                 )
             )
+
+    def optimize_tmod_int(self, op):
+        # e.g. alignment checks, unsigned(addr) % width
+        arg0, arg1 = self._args(op)
+        if not self._is_unsigned_bv64(arg0):
+            return None
+        arg1 = self._extract_machineint(arg1)
+        return self._make_int64_to_int(
+            self.newop(
+                "@tmod_unsigned_bv64_i",
+                [self._get_op_replacement(arg0.args[0]), arg1],
+                types.MachineInt(),
+                op.sourcepos,
+                op.varname_hint,
+            )
+        )
 
     def optimize_tdiv_int(self, op):
         arg0, arg1 = self._args(op)

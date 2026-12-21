@@ -472,8 +472,8 @@ usage: %s [options] <elf file>
   --config <file>           use this configuration instead of the default one.
                             its base.xlen setting chooses the RV32 or RV64
                             model
-  --rv32                    use the default RV32 configuration (for the
-                            default configuration and --print-default-config)
+  --rv32                    use the default RV32 configuration instead of the
+                            RV64 one (also for --print-default-config)
   --config-override <file>  override some settings of the configuration, can be
                             given several times. later files override earlier
                             ones

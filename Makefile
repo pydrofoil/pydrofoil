@@ -247,6 +247,30 @@ plugin-riscv-tests: pypy2/lib/pypy3.12/site-packages/pytest/__init__.py ## Run t
 	#./pypy-c-pydrofoil-riscv -m pytest riscv/plugin/
 
 
+## PyPy Pydrofoil plugin targets for the new RISC-V model:
+
+.PHONY: pypy-c-pydrofoil-riscvnew
+pypy-c-pydrofoil-riscvnew: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscvnew/riscv_model_RV64.ir ## Build PyPy with the Pydrofoil plugin for the new RISC-V model
+	pkg-config libffi # if this fails, libffi development headers arent installed
+	rm -f pypy-c-pydrofoil-riscvnew
+	cd pypy2/pypy/goal && \
+	PYTHONPATH=../../../ ../../../pypy_binary/bin/python ../../rpython/bin/rpython -Ojit targetpypystandalone.py --ext=riscvnew.pypymodule && \
+	mv pypy3.12-c pypy-c-pydrofoil-riscvnew && \
+	./pypy-c-pydrofoil-riscvnew ../../lib_pypy/pypy_tools/build_cffi_imports.py && \
+	cd -
+	ln -s pypy2/pypy/goal/pypy-c-pydrofoil-riscvnew pypy-c-pydrofoil-riscvnew
+
+.PHONY: plugin-riscvnew-tests
+plugin-riscvnew-tests: ## Run the tests of the Pydrofoil plugin for the new RISC-V model with the translated PyPy
+	./pypy-c-pydrofoil-riscvnew -m ensurepip
+	./pypy-c-pydrofoil-riscvnew -m pip install pytest
+	./pypy-c-pydrofoil-riscvnew -m pytest riscvnew/pypymodule/test/apptest_plugin.py
+
+.PHONY: plugin-riscvnew-tests-untranslated
+plugin-riscvnew-tests-untranslated: pypy_binary/bin/python riscvnew/riscv_model_RV64.ir ## Run the tests of the Pydrofoil plugin for the new RISC-V model untranslated
+	PYTHONPATH=.:pypy2 ./pypy_binary/bin/python pypy2/pytest.py riscvnew/pypymodule/test/apptest_plugin.py
+
+
 ## ARM model targets
 
 .PHONY: pydrofoil-arm-test

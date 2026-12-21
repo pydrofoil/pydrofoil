@@ -10,6 +10,7 @@ Differences to standard JSON, both because of how Sail uses it:
 """
 
 from rpython.rlib import rfloat
+from rpython.rlib.rarithmetic import r_uint
 from rpython.rlib.rbigint import rbigint
 from rpython.rlib.rstring import StringBuilder
 from rpython.rlib.rutf8 import unichr_as_utf8
@@ -468,7 +469,8 @@ class Parser(object):
                 code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
             if 0xD800 <= code < 0xE000:
                 raise self.error("invalid surrogate pair", start)
-            res.append(unichr_as_utf8(code))
+            # unsigned, like PyPy calls it (the plugin is part of PyPy)
+            res.append(unichr_as_utf8(r_uint(code)))
         else:
             raise self.error("invalid escape sequence", start)
 

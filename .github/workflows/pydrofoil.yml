@@ -56,6 +56,7 @@ jobs:
     - name: Build IR file
       if: steps.cache-ir-restore.outputs.cache-hit != 'true'
       run: |
+        sudo apt-get update
         sudo apt install -y opam zlib1g-dev pkg-config libgmp-dev z3
         opam init --disable-sandboxing -y
         make regen-riscv-ir-files

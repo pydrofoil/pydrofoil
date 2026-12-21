@@ -245,3 +245,11 @@ def test_block_caching():
     assert m.last_block is block1
     assert m.last_block_addr_executable == r_uint(0x200000)
     assert m.last_block_executable is block2
+
+
+def test_blockmemory_memory_info():
+    from pydrofoil.mem import BlockMemory
+    mem = BlockMemory()
+    assert mem.memory_info() == []
+    mem.write(r_uint(0x80000010), 8, r_uint(5))
+    assert mem.memory_info() == [(0x80000000, 0x80100000)]

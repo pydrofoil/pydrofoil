@@ -166,7 +166,7 @@ The emulator can also be used from Python, as a module of the
 make pypy-c-pydrofoil-riscvnew
 ```
 
-Translating it needs a lot of memory, more than 14 GB. The result is a normal
+Translating it needs a lot of memory, about 18 GB. The result is a normal
 PyPy executable, `pypy-c-pydrofoil-riscvnew`, with an additional built-in
 module `_pydrofoil`. **The API is experimental and may change.**
 

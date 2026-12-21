@@ -16,8 +16,13 @@ thisdir = os.path.dirname(os.path.abspath(__file__))
 
 def run(binary, fn):
     t1 = time.time()
+    args = [binary, fn]
+    if os.path.basename(fn).startswith("rv32"):
+        # sail-riscv uses rv32d_v256_e32.json, the tests don't use the vector
+        # extension, so the default RV32 configuration is just as good
+        args = [binary, "--rv32", fn]
     p = subprocess.Popen(
-        [binary, fn], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         close_fds=True)
     stdout, _ = p.communicate()
     case = junit_xml.TestCase(
@@ -33,13 +38,13 @@ def run(binary, fn):
 
 def main(binary="./pydrofoil-riscvnew"):
     testdir = os.path.join(thisdir, "riscv-tests")
-    # RV32 isn't supported yet
-    fns = sorted(glob.glob(os.path.join(testdir, "rv64*"))
+    fns = sorted(glob.glob(os.path.join(testdir, "rv32*"))
+                 + glob.glob(os.path.join(testdir, "rv64*"))
                  + glob.glob(os.path.join(testdir, "hypervisor*")))
     if not fns:
         sys.exit("ERROR: no tests found in " + testdir)
     cases = [run(binary, fn) for fn in fns]
-    suite = junit_xml.TestSuite("pydrofoil-riscvnew-64", cases)
+    suite = junit_xml.TestSuite("pydrofoil-riscvnew", cases)
     with open("pydrofoil-riscvnew-tests.xml", "w") as f:
         f.write(junit_xml.TestSuite.to_xml_string([suite]))
     failures = [case for case in cases if case.is_failure()]

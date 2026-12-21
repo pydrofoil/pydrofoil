@@ -37,5 +37,5 @@ x86/platform/*.o
 riscvnew/riscv-tests/
 pydrofoil-riscvnew-tests.xml
 riscvnew/z3_cache
-riscvnew/riscv_model_RV64.ir
-riscvnew/config/schema_RV64.json
+riscvnew/riscv_model_RV*.ir
+riscvnew/config/schema_RV*.json

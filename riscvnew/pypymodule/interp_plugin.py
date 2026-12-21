@@ -24,56 +24,77 @@ from pydrofoil import types
 from riscvnew.pypymodule import interp_types
 
 
-def _patch_machineclasses(outriscv=None, space=None):
+def _patch_machineclasses(outriscv64=None, outriscv32=None, space=None):
     from riscvnew import targetriscvnew
 
-    if "machinecls64" in globals():
+    if W_RISCV64._model is not None:
         return
-    if outriscv is None:
-        # like for the emulator, RISCVNEW_REUSE_CODE uses the existing
-        # generated code. --dont-regen is the option of the untranslated tests
-        if "--dont-regen" not in sys.argv and not os.environ.get(
-            "RISCVNEW_REUSE_CODE"
-        ):
-            targetriscvnew._make_code(True)
-        outriscv = targetriscvnew.load_code(True)
-    Machine, init_model, run = supportcoderiscvnew.make_runner(outriscv)
-    globals()["machinecls64"] = Machine
-    globals()["model64"] = Model(
-        outriscv, init_model, run, targetriscvnew.default_config(True)
+    # like for the emulator, RISCVNEW_REUSE_CODE uses the existing generated
+    # code. --dont-regen is the option of the untranslated tests
+    regen = "--dont-regen" not in sys.argv and not os.environ.get(
+        "RISCVNEW_REUSE_CODE"
     )
-    _init_register_names(W_RISCV64, Machine._all_register_names)
-    _init_types(W_RISCV64, Machine._all_type_names)
-    _init_functions(W_RISCV64, Machine._all_functions)
-    space.fromcache(W_RISCV64.TypesCache)
+    for cls, rv64, outriscv in [
+        (W_RISCV64, True, outriscv64),
+        (W_RISCV32, False, outriscv32),
+    ]:
+        if outriscv is None:
+            if regen:
+                targetriscvnew._make_code(rv64)
+            outriscv = targetriscvnew.load_code(rv64)
+        xlen = 64 if rv64 else 32
+        Machine, init_model, run = supportcoderiscvnew.make_runner(
+            outriscv, "rv%d" % xlen
+        )
+        cls._machinecls = Machine
+        cls._model = Model(
+            outriscv, xlen, init_model, run,
+            targetriscvnew.default_config(rv64),
+        )
+        _init_register_names(cls, Machine._all_register_names)
+        _init_types(cls, Machine._all_type_names)
+        _init_functions(cls, Machine._all_functions)
+        space.fromcache(cls.TypesCache)
 
 
 class Model(object):
-    """ The functions of the generated module that the plugin needs, and the
-    default configuration. A class because RPython can't pass modules
-    around. """
+    """ The functions of the generated module that the plugin needs, wrapped
+    to turn Sail errors into Python exceptions, and the default configuration.
+    A class because RPython can't pass modules around. """
 
-    def __init__(self, outriscv, init_model, run, default_config):
-        self.init_model = init_model
-        self.run = run
+    def __init__(self, outriscv, xlen, init_model, run, default_config):
+        self.xlen = xlen
         self.default_config = default_config
         self.schema = outriscv._config_schema
         self.fixed = outriscv._config_fixed
         self.Config = outriscv.Config
-        self.config_is_valid = outriscv.func_zconfig_is_valid
-        self.generate_dts = outriscv.func_zgenerate_dts
-        self.try_step = outriscv.func_ztry_step
-        self.initialize_registers = outriscv.func_zinitializze_registers
-        self.tick_clock = outriscv.func_ztick_clock
-        self.decode = outriscv.func_zext_decode
-        self.decode_compressed = outriscv.func_zext_decode_compressed
-        self.assembly_forwards = outriscv.func_zassembly_forwards
+        suffix = "_rv%d" % xlen
+        self.init_model = wrap_fn(init_model, suffix)
+        self.run = wrap_fn(run, suffix)
+        self.config_is_valid = wrap_fn(outriscv.func_zconfig_is_valid, suffix)
+        self.generate_dts = wrap_fn(outriscv.func_zgenerate_dts, suffix)
+        self.initialize_registers = wrap_fn(
+            outriscv.func_zinitializze_registers, suffix)
+        self.tick_clock = wrap_fn(outriscv.func_ztick_clock, suffix)
+        self.decode = wrap_fn(outriscv.func_zext_decode, suffix)
+        self.decode_compressed = wrap_fn(
+            outriscv.func_zext_decode_compressed, suffix)
+        self.assembly_forwards = wrap_fn(
+            outriscv.func_zassembly_forwards, suffix)
+        try_step = outriscv.func_ztry_step
+
+        def step(machine, step_no):
+            """ Execute one instruction. Returns True if the hart waits (e.g.
+            in WFI) instead. """
+            return try_step(machine, Integer.fromint(step_no), True)
+
+        self.step = wrap_fn(step, suffix)
 
     def _freeze_(self):
         return True
 
 
-def wrap_fn(fn):
+def wrap_fn(fn, suffix=""):
     def wrapped_fn(space, machine, *args):
         try:
             res = fn(machine, *args)
@@ -99,39 +120,13 @@ def wrap_fn(fn):
             raise oefmt(space.w_SystemError, "sail exception")
         return res
 
-    wrapped_fn.func_name = "wrap_" + fn.func_name
+    wrapped_fn.func_name = "wrap_" + fn.func_name + suffix
     return wrapped_fn
 
 
-def _call_model(name):
-    def call(machine, *args):
-        return getattr(model64, name)(machine, *args)
-    call.func_name = name
-    return wrap_fn(call)
-
-
-init_model = _call_model("init_model")
-initialize_registers = _call_model("initialize_registers")
-run_sail = _call_model("run")
-config_is_valid = _call_model("config_is_valid")
-generate_dts = _call_model("generate_dts")
-tick_clock = _call_model("tick_clock")
-decode = _call_model("decode")
-decode_compressed = _call_model("decode_compressed")
-assembly_forwards = _call_model("assembly_forwards")
-
-
-@wrap_fn
-def step_sail(machine, step_no):
-    """ Execute one instruction. Returns True if the hart waits (e.g. in WFI)
-    instead. """
-    return model64.try_step(machine, Integer.fromint(step_no), True)
-
-
-def load_config(space, w_config, w_config_overrides):
-    """ The configuration as JSON: the default one or config, with the
-    overrides applied. Both are JSON text. """
-    model = model64
+def load_config(space, model, w_config, w_config_overrides):
+    """ The configuration as JSON: the default one of model or config, with
+    the overrides applied. Both are JSON text. """
     if space.is_none(w_config):
         source = model.default_config
     else:
@@ -682,9 +677,11 @@ def _make_argument_converter_func(argument_converters, cache={}):
     return convert
 
 
-def _load_elf(space, machine, filename):
+def _load_elf(space, machine, filename, xlen):
     try:
-        return supportcoderiscvnew.load_elf(machine, filename)
+        return supportcoderiscvnew.load_elf(machine, filename, xlen)
+    except supportcoderiscvnew.ElfError as e:
+        raise oefmt(space.w_ValueError, "%s", e.msg)
     except OSError as e:
         raise wrap_oserror(space, e, filename=filename)
     except IOError as e:  # only untranslated, RPython raises OSError
@@ -713,12 +710,13 @@ class MachineAbstractBase(object):
             w_callbacks = space.interp_w(W_Callbacks, w_callbacks)
         else:
             w_callbacks = None
-        json = load_config(space, w_config, w_config_overrides)
-        self.machine = machine = self._make_machine(json)
+        model = self._model
+        json = load_config(space, model, w_config, w_config_overrides)
+        self.machine = machine = self._machinecls(model.Config(json))
         machine.g.init_from_json(json)
         self.space = space
         self.elf = elf
-        if not config_is_valid(space, machine, ()):
+        if not model.config_is_valid(space, machine, ()):
             raise oefmt(space.w_ValueError, "invalid configuration")
         machine.g.mem = observer = MemoryObserver(machine.g.mem)
         if w_callbacks and (
@@ -742,7 +740,7 @@ class MachineAbstractBase(object):
         if dtb is not None:
             _load_dtb(space, machine, json, dtb)
         if elf is not None:
-            entry, tohost = _load_elf(space, machine, elf)
+            entry, tohost = _load_elf(space, machine, elf, model.xlen)
         else:
             # the start of the first memory region
             region = configsupport.lookup(
@@ -753,7 +751,7 @@ class MachineAbstractBase(object):
             tohost = -1
         self.entry = entry
         self.tohost = tohost
-        init_model(space, machine, entry, tohost)
+        model.init_model(space, machine, entry, tohost)
 
         self._step_no = 0
         self._insn_cnt = 0  # used to check whether a tick has been reached
@@ -761,17 +759,18 @@ class MachineAbstractBase(object):
     def reset(self):
         """Reset the registers of the model and set the pc to the entry point
         again. Memory stays as it is."""
-        initialize_registers(self.space, self.machine, ())
-        init_model(self.space, self.machine, self.entry, self.tohost)
+        self._model.initialize_registers(self.space, self.machine, ())
+        self._model.init_model(
+            self.space, self.machine, self.entry, self.tohost)
         self._step_no = 0
         self._insn_cnt = 0
 
     def step(self):
         """Execute a single instruction."""
-        is_waiting = step_sail(self.space, self.machine, self._step_no)
+        is_waiting = self._model.step(self.space, self.machine, self._step_no)
         if is_waiting:
             # time passes while the hart waits for an interrupt
-            tick_clock(self.space, self.machine, ())
+            self._model.tick_clock(self.space, self.machine, ())
             return
         self._step_no += 1
         self._insn_cnt += 1
@@ -780,7 +779,7 @@ class MachineAbstractBase(object):
     def _maybe_tick(self):
         if self._insn_cnt >= self.machine.g.instructions_per_tick:
             self._insn_cnt = 0
-            tick_clock(self.space, self.machine, ())
+            self._model.tick_clock(self.space, self.machine, ())
 
     def step_monitor_mem(self):
         """EXPERIMENTAL: Execute a single instruction and monitor memory
@@ -884,7 +883,7 @@ class MachineAbstractBase(object):
     def run(self, limit=0):
         """Run the emulator, either for a given number of steps if limit is
         set, or until the program ends (by writing to tohost)."""
-        steps, self._insn_cnt = run_sail(
+        steps, self._insn_cnt = self._model.run(
             self.space, self.machine, limit, self._insn_cnt
         )
         self._step_no += steps
@@ -896,15 +895,18 @@ class MachineAbstractBase(object):
         if bits is None:
             return space.newtext("")
         if bits.size() == 16:
-            ast = decode_compressed(space, self.machine, bits.touint())
+            ast = self._model.decode_compressed(
+                space, self.machine, bits.touint())
         else:
-            ast = decode(space, self.machine, bits.touint())
-        return space.newtext(assembly_forwards(space, self.machine, ast))
+            ast = self._model.decode(space, self.machine, bits.touint())
+        return space.newtext(
+            self._model.assembly_forwards(space, self.machine, ast))
 
     def device_tree_source(self):
         """Return the device tree source that describes the configuration of
         the model. Compile it with dtc to pass it as dtb."""
-        return self.space.newtext(generate_dts(self.space, self.machine, ()))
+        return self.space.newtext(
+            self._model.generate_dts(self.space, self.machine, ()))
 
     def descr_get_types(self, space):
         return space.fromcache(self.TypesCache).w_mod
@@ -1051,48 +1053,69 @@ class W_RISCV64(W_Root):
 
     objectmodel.import_from_mixin(MachineAbstractBase)
 
-    def _make_machine(self, json):
-        return machinecls64(model64.Config(json))
+    # set by _patch_machineclasses
+    _machinecls = None
+    _model = None
 
 
-@unwrap_spec(elf="text_or_none", dtb="text_or_none")
-def riscv64_descr_new(
-    space, w_subtype, elf=None, dtb=None, w_callbacks=None, w_config=None,
-    w_config_overrides=None,
-):
-    """Create a RISC-V 64-bit CPU. Load elf and the device tree blob file dtb
-    if given. config is the configuration as JSON text, the default one is
-    used if it's not given. config_overrides is a list of JSON texts that
-    override some settings of the configuration."""
-    w_res = space.allocate_instance(W_RISCV64, w_subtype)
-    W_RISCV64.__init__(
-        w_res, space, elf, dtb, w_callbacks, w_config, w_config_overrides
+class W_RISCV32(W_Root):
+    """Emulator for a RISC-V 32-bit CPU"""
+
+    objectmodel.import_from_mixin(MachineAbstractBase)
+
+    # set by _patch_machineclasses
+    _machinecls = None
+    _model = None
+
+
+def make_descr_new(cls, xlen):
+    @unwrap_spec(elf="text_or_none", dtb="text_or_none")
+    def descr_new(
+        space, w_subtype, elf=None, dtb=None, w_callbacks=None, w_config=None,
+        w_config_overrides=None,
+    ):
+        w_res = space.allocate_instance(cls, w_subtype)
+        cls.__init__(
+            w_res, space, elf, dtb, w_callbacks, w_config, w_config_overrides
+        )
+        return w_res
+
+    descr_new.__doc__ = """Create a RISC-V %d-bit CPU. Load elf and the device
+    tree blob file dtb if given. config is the configuration as JSON text, the
+    default one is used if it's not given. config_overrides is a list of JSON
+    texts that override some settings of the configuration. The base.xlen
+    setting of the configuration must be %d.""" % (xlen, xlen)
+    descr_new.func_name = "riscv%d_descr_new" % xlen
+    return descr_new
+
+
+def make_typedef(cls, xlen):
+    return TypeDef(
+        "_pydrofoil.RISCV%d" % xlen,
+        __new__=interp2app(make_descr_new(cls, xlen)),
+        reset=interp2app(cls.reset),
+        step=interp2app(cls.step),
+        step_monitor_mem=interp2app(cls.step_monitor_mem),
+        read_register=interp2app(cls.read_register),
+        write_register=interp2app(cls.write_register),
+        register_info=interp2app(cls.get_register_info),
+        read_memory=interp2app(cls.read_memory),
+        write_memory=interp2app(cls.write_memory),
+        memory_info=interp2app(cls.memory_info),
+        run=interp2app(cls.run),
+        disassemble_last_instruction=interp2app(
+            cls.disassemble_last_instruction
+        ),
+        device_tree_source=interp2app(cls.device_tree_source),
+        types=GetSetProperty(cls.descr_get_types),
+        lowlevel=GetSetProperty(cls.descr_get_lowlevel),
+        set_term_fd=interp2app(cls.descr_set_term_fd),
+        get_term_fd=interp2app(cls.descr_get_term_fd),
     )
-    return w_res
 
 
-W_RISCV64.typedef = TypeDef(
-    "_pydrofoil.RISCV64",
-    __new__=interp2app(riscv64_descr_new),
-    reset=interp2app(W_RISCV64.reset),
-    step=interp2app(W_RISCV64.step),
-    step_monitor_mem=interp2app(W_RISCV64.step_monitor_mem),
-    read_register=interp2app(W_RISCV64.read_register),
-    write_register=interp2app(W_RISCV64.write_register),
-    register_info=interp2app(W_RISCV64.get_register_info),
-    read_memory=interp2app(W_RISCV64.read_memory),
-    write_memory=interp2app(W_RISCV64.write_memory),
-    memory_info=interp2app(W_RISCV64.memory_info),
-    run=interp2app(W_RISCV64.run),
-    disassemble_last_instruction=interp2app(
-        W_RISCV64.disassemble_last_instruction
-    ),
-    device_tree_source=interp2app(W_RISCV64.device_tree_source),
-    types=GetSetProperty(W_RISCV64.descr_get_types),
-    lowlevel=GetSetProperty(W_RISCV64.descr_get_lowlevel),
-    set_term_fd=interp2app(W_RISCV64.descr_set_term_fd),
-    get_term_fd=interp2app(W_RISCV64.descr_get_term_fd),
-)
+W_RISCV64.typedef = make_typedef(W_RISCV64, 64)
+W_RISCV32.typedef = make_typedef(W_RISCV32, 32)
 
 # bitvector support
 

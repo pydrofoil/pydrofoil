@@ -45,9 +45,11 @@ jobs:
       with:
         path: |
           riscvnew/riscv_model_RV64.ir
+          riscvnew/riscv_model_RV32.ir
           riscvnew/config/schema_RV64.json
+          riscvnew/config/schema_RV32.json
           riscvnew/z3_cache
-        key: riscvnew-${{ matrix.os }}-${{ hashFiles('opam-state.export', 'jibplugin/*.ml', 'riscvnew/config/fixed_RV64.json', 'sail-riscv/model/**') }}
+        key: riscvnew-${{ matrix.os }}-${{ hashFiles('opam-state.export', 'jibplugin/*.ml', 'riscvnew/config/fixed_RV*.json', 'sail-riscv/model/**') }}
         # for an older version rebuild the IR, but reuse its z3 results
         restore-keys: riscvnew-${{ matrix.os }}-
 
@@ -64,7 +66,9 @@ jobs:
       with:
         path: |
           riscvnew/riscv_model_RV64.ir
+          riscvnew/riscv_model_RV32.ir
           riscvnew/config/schema_RV64.json
+          riscvnew/config/schema_RV32.json
           riscvnew/z3_cache
         key: ${{ steps.cache-ir-restore.outputs.cache-primary-key }}
 

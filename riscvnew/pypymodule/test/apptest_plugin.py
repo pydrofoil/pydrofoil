@@ -45,6 +45,7 @@ def make_dtb(cpu):
 def test_right_import():
     print(_pydrofoil.__dict__)
     assert hasattr(_pydrofoil, "RISCV64")
+    assert hasattr(_pydrofoil, "RISCV32")
 
 
 def test_step():
@@ -56,6 +57,32 @@ def test_run():
     cpu = _pydrofoil.RISCV64(addielf)
     cpu.run(100)
     assert cpu.read_register("pc") == 0x800001FC
+
+
+def test_run32():
+    cpu = _pydrofoil.RISCV32(addielf32)
+    cpu.run()
+    assert cpu.read_register("htif_done") == True
+    assert cpu.read_register("htif_exit_code") == 0
+    # the default RV32 configuration
+    assert cpu.read_register("misa") == 0x403411AF
+    assert cpu.read_register("pc").unsigned() < 2 ** 32
+
+
+def test_elf_class_must_match():
+    with raises(ValueError) as info:
+        _pydrofoil.RISCV64(addielf32)
+    assert "32-bit ELF not supported by RV64 model" in str(info.value)
+    with raises(ValueError) as info:
+        _pydrofoil.RISCV32(addielf)
+    assert "64-bit ELF not supported by RV32 model" in str(info.value)
+
+
+def test_xlen_must_match():
+    with raises(ValueError):
+        _pydrofoil.RISCV32(addielf32, config_overrides=['{"base": {"xlen": 64}}'])
+    with raises(ValueError):
+        _pydrofoil.RISCV64(addielf, config_overrides=['{"base": {"xlen": 32}}'])
 
 
 def test_reset():

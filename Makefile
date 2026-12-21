@@ -250,7 +250,7 @@ plugin-riscv-tests: pypy2/lib/pypy3.12/site-packages/pytest/__init__.py ## Run t
 ## PyPy Pydrofoil plugin targets for the new RISC-V model:
 
 .PHONY: pypy-c-pydrofoil-riscvnew
-pypy-c-pydrofoil-riscvnew: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscvnew/riscv_model_RV64.ir ## Build PyPy with the Pydrofoil plugin for the new RISC-V model
+pypy-c-pydrofoil-riscvnew: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscvnew/riscv_model_RV64.ir riscvnew/riscv_model_RV32.ir ## Build PyPy with the Pydrofoil plugin for the new RISC-V model
 	pkg-config libffi # if this fails, libffi development headers arent installed
 	rm -f pypy-c-pydrofoil-riscvnew
 	cd pypy2/pypy/goal && \
@@ -267,7 +267,7 @@ plugin-riscvnew-tests: ## Run the tests of the Pydrofoil plugin for the new RISC
 	./pypy-c-pydrofoil-riscvnew -m pytest riscvnew/pypymodule/test/apptest_plugin.py
 
 .PHONY: plugin-riscvnew-tests-untranslated
-plugin-riscvnew-tests-untranslated: pypy_binary/bin/python riscvnew/riscv_model_RV64.ir ## Run the tests of the Pydrofoil plugin for the new RISC-V model untranslated
+plugin-riscvnew-tests-untranslated: pypy_binary/bin/python riscvnew/riscv_model_RV64.ir riscvnew/riscv_model_RV32.ir ## Run the tests of the Pydrofoil plugin for the new RISC-V model untranslated
 	PYTHONPATH=.:pypy2 ./pypy_binary/bin/python pypy2/pytest.py riscvnew/pypymodule/test/apptest_plugin.py
 
 
@@ -418,7 +418,7 @@ jibplugin/plugin.cmxs: sail/_opam/bin/sail $(wildcard jibplugin/*.ml) ## Build t
 
 RISCVNEW_TESTS_VERSION = 2026-08-20 # sail-riscv/test/sail_riscv_tests_version.txt
 
-pydrofoil-riscvnew: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscvnew/riscv_model_RV64.ir ## Build the pydrofoil emulator of the new RISC-V model
+pydrofoil-riscvnew: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o riscvnew/riscv_model_RV64.ir riscvnew/riscv_model_RV32.ir ## Build the pydrofoil emulator of the new RISC-V model
 	pkg-config libffi # if this fails, libffi development headers aren't installed
 	PYTHONPATH=. pypy_binary/bin/python ${RPYTHON_DIR}/bin/rpython -Ojit --output=pydrofoil-riscvnew riscvnew/targetriscvnew.py
 
@@ -435,14 +435,16 @@ sail-riscv/model/riscv.sail_project: ## Clone the sail-riscv submodule
 
 # the IR and the schema are not checked in. this makes them if they are
 # missing, after changes to Sail, the plugin or the model use
-# regen-riscvnew-ir-files
-riscvnew/riscv_model_RV64.ir:
+# regen-riscvnew-ir-files. RV32 and RV64 are separate models, because xlen and
+# a few other widths are fixed when making the IR (config/fixed_RV*.json)
+riscvnew/riscv_model_RV64.ir riscvnew/riscv_model_RV32.ir:
 	$(MAKE) regen-riscvnew-ir-files
 
 .PHONY: regen-riscvnew-ir-files
 regen-riscvnew-ir-files: sail-riscv/model/riscv.sail_project jibplugin/plugin.cmxs ## Build the IR and the configuration schema of the new RISC-V model
 	PATH=${realpath jibplugin/}:${PATH} && export PATH && eval `opam config env --switch=sail/ --set-switch` && \
 	cd sail-riscv/model && \
+	for width in RV32 RV64; do \
 	isla-sail --strict-var --strict-bitvector --strict-exponentials -O --Oconstant-fold \
 		--memo-z3 --memo-z3-path ${PWD}/riscvnew/z3_cache \
 		--isla-preserve init_model --isla-preserve init_boot_requirements \
@@ -451,9 +453,11 @@ regen-riscvnew-ir-files: sail-riscv/model/riscv.sail_project jibplugin/plugin.cm
 		--isla-preserve ext_decode_compressed --isla-preserve set_pc_reset_address \
 		--isla-preserve enable_htif --isla-preserve generate_dts \
 		--isla-preserve assembly_forwards \
-		--config ${PWD}/riscvnew/config/fixed_RV64.json \
-		--output-schema ${PWD}/riscvnew/config/schema_RV64.json \
-		--all-modules riscv.sail_project -o ${PWD}/riscvnew/riscv_model_RV64
+		--config ${PWD}/riscvnew/config/fixed_$$width.json \
+		--output-schema ${PWD}/riscvnew/config/schema_$$width.json \
+		--all-modules riscv.sail_project -o ${PWD}/riscvnew/riscv_model_$$width \
+		|| exit 1; \
+	done
 
 
 ## x86 targets

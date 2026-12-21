@@ -47,24 +47,32 @@ def read(*path):
 
 
 def default_config(rv64=True):
-    assert rv64, "XXX RV32"
-    return read("config", "rv64d_v256_e64.json")
+    """ The configuration sail-riscv's emulator uses by default (with --rv32
+    for RV32). """
+    if rv64:
+        return read("config", "rv64d_v256_e64.json")
+    return read("config", "rv32d_v256_e64.json")
 
 
 def irfile(rv64):
-    assert rv64, "XXX RV32"
-    return os.path.join(thisdir, "riscv_model_RV64.ir")
+    return os.path.join(thisdir, "riscv_model_%s.ir" % width(rv64))
 
 
 def outfile(rv64):
-    assert rv64, "XXX RV32"
-    return os.path.join(thisdir, "generated", "outriscvnew.py")
+    return os.path.join(thisdir, "generated", outmodule(rv64) + ".py")
+
+
+def width(rv64):
+    return "RV64" if rv64 else "RV32"
+
+
+def outmodule(rv64):
+    return "outriscvnew" if rv64 else "outriscvnew32"
 
 
 def _make_code(rv64=True):
     from pydrofoil.makecode import parse_and_make_code
 
-    width = "RV64" if rv64 else "RV32"
     with open(irfile(rv64), "rb") as f:
         s = f.read()
     res = parse_and_make_code(
@@ -73,8 +81,8 @@ def _make_code(rv64=True):
         PROMOTED_REGISTERS,
         entrypoints=ENTRYPOINTS,
         should_inline=should_inline,
-        config_schema=read("config", "schema_%s.json" % width),
-        fixed_config=read("config", "fixed_%s.json" % width),
+        config_schema=read("config", "schema_%s.json" % width(rv64)),
+        fixed_config=read("config", "fixed_%s.json" % width(rv64)),
         # the support code uses it to show the instructions in JIT traces
         keep_instr_announce=True,
     )
@@ -83,10 +91,11 @@ def _make_code(rv64=True):
 
 
 def load_code(rv64=True):
-    assert rv64, "XXX RV32"
-    from riscvnew.generated import outriscvnew
-
-    return outriscvnew
+    if rv64:
+        from riscvnew.generated import outriscvnew as outriscv
+    else:
+        from riscvnew.generated import outriscvnew32 as outriscv
+    return outriscv
 
 
 def make_code(rv64=True):
@@ -97,14 +106,18 @@ def make_code(rv64=True):
 def target(*args):
     from riscvnew import supportcoderiscvnew
 
-    if os.environ.get("RISCVNEW_REUSE_CODE"):
-        # for working on the support code: use the existing generated code
-        outriscv = load_code()
-    else:
-        outriscv = make_code()
+    models = []
+    for rv64 in (True, False):
+        if os.environ.get("RISCVNEW_REUSE_CODE"):
+            # for working on the support code: use the existing generated code
+            outriscv = load_code(rv64)
+        else:
+            outriscv = make_code(rv64)
+        models.append((outriscv, default_config(rv64)))
     print "translating to C!"
-    return supportcoderiscvnew.get_main(outriscv, default_config()), None
+    return supportcoderiscvnew.get_main(models[0], models[1]), None
 
 
 if __name__ == "__main__":
-    _make_code()
+    _make_code(True)
+    _make_code(False)

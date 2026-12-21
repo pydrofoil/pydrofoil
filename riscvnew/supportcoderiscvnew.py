@@ -8,7 +8,7 @@ from pydrofoil.supportcode import *
 from pydrofoil.supportcode import Globals as BaseGlobals
 from pydrofoil.supportcode import _platform_write_mem_slowpath
 from pydrofoil.supportcode import _platform_read_mem_slowpath
-from pydrofoil import configsupport, elf, softfloat
+from pydrofoil import configsupport, elf, jsonparser, softfloat
 
 from rpython.rlib import objectmodel, jit
 from rpython.rlib import debug as rdebug
@@ -256,9 +256,24 @@ softfloat_f32tobf16 = _make_softfloat("f32tobf16", softfloat.f32tobf16, False)
 # running the model
 
 
-def load_elf(machine, fn):
+class ElfError(Exception):
+    def __init__(self, msg):
+        self.msg = msg
+
+
+def load_elf(machine, fn, xlen):
     """ Load an ELF file into memory, return the entry point and the address of
-    the tohost symbol (or -1 if there is none). """
+    the tohost symbol (or -1 if there is none). Raises ElfError if it's not an
+    ELF file or of the wrong class for xlen, like the C++ emulator. """
+    with open(fn, "rb") as f:
+        try:
+            _, is_64bit = elf.read_header(f)
+        except ValueError:
+            raise ElfError("%s is not a valid ELF file" % (fn,))
+    if is_64bit and xlen != 64:
+        raise ElfError("64-bit ELF not supported by RV%d model." % (xlen,))
+    if not is_64bit and xlen != 32:
+        raise ElfError("32-bit ELF not supported by RV%d model." % (xlen,))
     mem = machine.g.mem
     with open(fn, "rb") as f:
         entry = elf.elf_read_process_image(mem, f)
@@ -454,7 +469,11 @@ def make_runner(outriscv, name="rv64"):
 HELP = """\
 usage: %s [options] <elf file>
 
-  --config <file>           use this configuration instead of the default one
+  --config <file>           use this configuration instead of the default one.
+                            its base.xlen setting chooses the RV32 or RV64
+                            model
+  --rv32                    use the default RV32 configuration (for the
+                            default configuration and --print-default-config)
   --config-override <file>  override some settings of the configuration, can be
                             given several times. later files override earlier
                             ones
@@ -486,9 +505,9 @@ class Exit(Exception):
         self.code = code
 
 
-def load_config(schema, fixed, default_config, config_file, overrides):
-    """ Return the configuration as JSON. Print the problems and raise Exit if
-    it's invalid. """
+def load_config(default_config, config_file, overrides):
+    """ Return the configuration as JSON, with the overrides merged in. Print
+    the problems and raise Exit if it can't be read. """
     try:
         if config_file:
             source = read_file(config_file)
@@ -498,26 +517,115 @@ def load_config(schema, fixed, default_config, config_file, overrides):
         for fn in overrides:
             override = configsupport.parse(read_file(fn))
             json = configsupport.merge(json, override)
-        configsupport.check(json, schema, fixed)
-        for path in configsupport.unknown_settings(json, schema):
-            print "warning: unknown configuration setting '%s', ignored" % (
-                path, )
     except configsupport.ConfigError as e:
-        print "invalid configuration:"
-        for error in e.errors:
-            print "  " + error
+        print_config_errors(e)
         raise Exit(1)
     return json
 
 
-def get_main(outriscv, default_config):
-    Machine, init_model, run = make_runner(outriscv)
+def check_config(json, schema, fixed):
+    """ Check the configuration against the schema and the settings fixed in
+    the model. Print the problems and raise Exit if it's invalid. """
+    try:
+        configsupport.check(json, schema, fixed)
+    except configsupport.ConfigError as e:
+        print_config_errors(e)
+        raise Exit(1)
+    for path in configsupport.unknown_settings(json, schema):
+        print "warning: unknown configuration setting '%s', ignored" % (
+            path, )
+
+
+def print_config_errors(e):
+    print "invalid configuration:"
+    for error in e.errors:
+        print "  " + error
+
+
+def get_xlen(json):
+    """ The base.xlen setting if it is 32 or 64, otherwise -1. """
+    if not isinstance(json, jsonparser.JsonObject):
+        return -1
+    base = json.get_dict_value("base")
+    if not isinstance(base, jsonparser.JsonObject):
+        return -1
+    xlen = base.get_dict_value("xlen")
+    if not isinstance(xlen, jsonparser.JsonInt):
+        return -1
+    value = xlen.value_int()  # an rbigint
+    if value.int_eq(32):
+        return 32
+    if value.int_eq(64):
+        return 64
+    return -1
+
+
+def make_model_main(outriscv, name, xlen):
+    """ Return a function that runs the model of outriscv with a configuration
+    (the part of main after choosing the model by xlen). """
+    Machine, init_model, run = make_runner(outriscv, name)
     schema = outriscv._config_schema
     fixed = outriscv._config_fixed
+
+    def model_main(json, elf_file, validate_only, print_dts, dtb_file,
+                   limit):
+        check_config(json, schema, fixed)
+        machine = Machine(outriscv.Config(json))
+        machine.g.init_from_json(json)
+        if not outriscv.func_zconfig_is_valid(machine, ()):
+            print "invalid configuration, see above"
+            return 1
+        if validate_only:
+            print "configuration is valid"
+            return 0
+        if print_dts:
+            os.write(1, outriscv.func_zgenerate_dts(machine, ()))
+            return 0
+        if elf_file is None:
+            raise Exit(-1)  # print the help
+        if dtb_file:
+            load_dtb(machine, json, dtb_file)
+        try:
+            entry, tohost = load_elf(machine, elf_file, xlen)
+        except ElfError as e:
+            print e.msg
+            return 1
+        print "Entry point: 0x%x" % (entry,)
+        if tohost < 0:
+            print "Unable to locate tohost symbol; disabling HTIF."
+        init_model(machine, entry, tohost)
+        steps, _ = run(machine, limit)
+        if machine._reg_zhtif_done:
+            code = machine._reg_zhtif_exit_code
+            if code == 0:
+                print "SUCCESS"
+            else:
+                print "FAILURE: %d (0x%x)" % (code, code)
+                return 1
+        print "%d instructions" % (steps,)
+        return 0
+
+    model_main.func_name += "_" + name
+    return model_main
+
+
+def get_main(model64, model32):
+    """ model64 and model32 are (generated module, default configuration).
+    The base.xlen setting of the configuration chooses the model. """
+    outriscv64, default_config64 = model64
+    outriscv32, default_config32 = model32
+    main64 = make_model_main(outriscv64, "rv64", 64)
+    main32 = make_model_main(outriscv32, "rv32", 32)
+    # the same for both, only the fixed settings differ
+    schema = outriscv64._config_schema
+
     def main(argv):
         try:
             return _main(argv)
         except Exit as e:
+            if e.code == -1:
+                print HELP % (argv[0],)
+                return 1
             return e.code
         except (OSError, IOError) as e:
             print "ERROR: %s" % (os.strerror(e.errno), )
@@ -528,6 +636,8 @@ def get_main(outriscv, default_config):
         if parse_flag(argv, "--help") or parse_flag(argv, "-h"):
             print HELP % (argv[0],)
             return 0
+        rv32 = parse_flag(argv, "--rv32")
+        default_config = default_config32 if rv32 else default_config64
         if parse_flag(argv, "--print-default-config"):
             print default_config
             return 0
@@ -553,41 +663,25 @@ def get_main(outriscv, default_config):
             except ValueError:
                 print "invalid jit option"
                 return 1
-
-        json = load_config(schema, fixed, default_config, config_file,
-                           overrides)
-        machine = Machine(outriscv.Config(json))
-        machine.g.init_from_json(json)
-        if not outriscv.func_zconfig_is_valid(machine, ()):
-            print "invalid configuration, see above"
-            return 1
-        if validate_only:
-            print "configuration is valid"
-            return 0
-        if print_dts:
-            os.write(1, outriscv.func_zgenerate_dts(machine, ()))
-            return 0
-
-        if len(argv) != 2:
+        if len(argv) == 2:
+            elf_file = argv[1]
+        elif len(argv) == 1 and (validate_only or print_dts):
+            elf_file = None
+        else:
             print HELP % (argv[0],)
             return 1
-        if dtb_file:
-            load_dtb(machine, json, dtb_file)
-        entry, tohost = load_elf(machine, argv[1])
-        print "Entry point: 0x%x" % (entry,)
-        if tohost < 0:
-            print "Unable to locate tohost symbol; disabling HTIF."
-        init_model(machine, entry, tohost)
-        steps, _ = run(machine, limit)
-        if machine._reg_zhtif_done:
-            code = machine._reg_zhtif_exit_code
-            if code == 0:
-                print "SUCCESS"
-            else:
-                print "FAILURE: %d (0x%x)" % (code, code)
-                return 1
-        print "%d instructions" % (steps,)
-        return 0
+
+        json = load_config(default_config, config_file, overrides)
+        xlen = get_xlen(json)
+        if xlen == 32:
+            return main32(json, elf_file, validate_only, print_dts, dtb_file,
+                          limit)
+        if xlen == 64:
+            return main64(json, elf_file, validate_only, print_dts, dtb_file,
+                          limit)
+        print "invalid configuration:"
+        print "  base.xlen must be 32 or 64"
+        return 1
 
     main.func_name = "main_riscvnew"
     return main

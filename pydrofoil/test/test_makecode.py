@@ -467,6 +467,28 @@ fn zinitializze_registers(zgsz32) {
         d['func_zmain'](machine, wrong)
 
 
+def test_enum_name_conversion():
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code("""
+enum zzzvk_funct {
+  zzzero,
+  zJGT
+}
+""", support_code)
+    d = {}
+    exec py.code.Source(res).compile() in d
+    cls = d['Enum_zzzvk_funct']
+    # the names are demangled, not just stripped of all leading z
+    assert cls.convert_name_to_value('zero') == cls.zzzero
+    assert cls.convert_name_to_value('JGT') == cls.zJGT
+    assert cls.convert_value_to_name(cls.zzzero) == 'zero'
+    assert cls.convert_value_to_name(cls.zJGT) == 'JGT'
+    with pytest.raises(ValueError):
+        cls.convert_name_to_value('JLT')
+    with pytest.raises(ValueError):
+        cls.convert_value_to_name(cls.zJGT + 1)
+
+
 def test_single_field_struct_packed_conversion():
     s = """
 struct zpc {

@@ -857,29 +857,46 @@ class __extend__(parse.Enum):
                 codegen.last_enum += len(self.names) + 1  # gap of 1
                 codegen.add_named_type(self.name, self.pyname, typ, self)
                 typ.uninitialized_value = "-1"
+                # dicts instead of chains of comparisons: enums can have
+                # more variants than a JIT code can have constants
+                codegen.emit(
+                    "_names_to_values = {%s}"
+                    % ", ".join(
+                        "%r: %s" % (demangle(name), name)
+                        for name in self.names
+                    )
+                )
+                codegen.emit(
+                    "_values_to_names = {%s}"
+                    % ", ".join(
+                        "%s: %r" % (name, demangle(name))
+                        for name in self.names
+                    )
+                )
                 codegen.emit("@staticmethod")
+                codegen.emit("@jit.elidable")
                 with codegen.emit_indent("def convert_name_to_value(name):"):
-                    for name in self.names:
-                        with codegen.emit_indent(
-                            "if name == %r:" % name.lstrip("z")
-                        ):
-                            codegen.emit("return %s.%s" % (self.pyname, name))
-                    codegen.emit("raise ValueError")
+                    codegen.emit(
+                        "res = %s._names_to_values.get(name, -1)" % self.pyname
+                    )
+                    codegen.emit("if res == -1: raise ValueError")
+                    codegen.emit("return res")
                 codegen.emit("@staticmethod")
+                codegen.emit("@jit.elidable")
                 with codegen.emit_indent("def convert_value_to_name(value):"):
-                    for name in self.names:
-                        with codegen.emit_indent(
-                            "if value == %s.%s:" % (self.pyname, name)
-                        ):
-                            codegen.emit("return %r" % name.lstrip("z"))
-                    codegen.emit("raise ValueError")
+                    codegen.emit(
+                        "res = %s._values_to_names.get(value, None)"
+                        % self.pyname
+                    )
+                    codegen.emit("if res is None: raise ValueError")
+                    codegen.emit("return res")
                 typ.convert_to_pypy = (
                     "supportcode.generate_convert_to_pypy_enum(%s, %r)"
-                    % (self.pyname, self.name.lstrip("z"))
+                    % (self.pyname, demangle(self.name))
                 )
                 typ.convert_from_pypy = (
                     "supportcode.generate_convert_from_pypy_enum(%s, %r)"
-                    % (self.pyname, self.name.lstrip("z"))
+                    % (self.pyname, demangle(self.name))
                 )
 
 

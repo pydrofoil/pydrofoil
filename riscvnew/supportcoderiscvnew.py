@@ -241,6 +241,17 @@ def load_elf(machine, fn):
     return entry, intmask(img.symbols["tohost"])
 
 
+def load_dtb(machine, json, fn):
+    """ Write a device tree blob to memory.dtb_address, like write_dtb_to_rom
+    in c_emulator/riscv_sim.cpp. The model passes the address in a1. """
+    addr = configsupport.to_smallfixedbitvector(
+        configsupport.lookup(json, ["memory", "dtb_address"]), 64)
+    mem = machine.g.mem
+    data = read_file(fn)
+    for i in range(len(data)):
+        mem.write(addr + r_uint(i), 1, r_uint(ord(data[i])))
+
+
 def make_runner(outriscv, name="rv64"):
     """ Return a Machine subclass for the JIT and the functions that
     initialize and run it, for the generated module outriscv. They are made
@@ -340,6 +351,9 @@ usage: %s [options] <elf file>
   --print-default-config    print the default configuration and exit
   --print-config-schema     print the JSON schema of the configuration and exit
   --validate-config         check the configuration and exit
+  --print-dts               print the device tree of the configuration and
+                            exit (compile it with dtc for --dtb-file)
+  --dtb-file <file>         load this device tree blob to memory.dtb_address
   -l, --inst-limit <n>      stop after n instructions
   --jit <options>           set JIT options ("--jit help" lists them)
 """
@@ -410,6 +424,8 @@ def get_main(outriscv, default_config):
         config_file = parse_args(argv, "--config")
         overrides = parse_args(argv, "--config-override", many=True)
         validate_only = parse_flag(argv, "--validate-config")
+        print_dts = parse_flag(argv, "--print-dts")
+        dtb_file = parse_args(argv, "--dtb-file")
         limit = 0
         str_limit = parse_args(argv, "-l", "--inst-limit")
         if str_limit:
@@ -435,10 +451,15 @@ def get_main(outriscv, default_config):
         if validate_only:
             print "configuration is valid"
             return 0
+        if print_dts:
+            os.write(1, outriscv.func_zgenerate_dts(machine, ()))
+            return 0
 
         if len(argv) != 2:
             print HELP % (argv[0],)
             return 1
+        if dtb_file:
+            load_dtb(machine, json, dtb_file)
         entry, tohost = load_elf(machine, argv[1])
         print "Entry point: 0x%x" % (entry,)
         if tohost < 0:

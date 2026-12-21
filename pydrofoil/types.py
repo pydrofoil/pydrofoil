@@ -107,6 +107,8 @@ class Struct(Type):
         self.names_list = [demangle(name) for name in names]
         self.typs = typs # type: tuple[Type, ...]
         self.typs_list = list(typs) # type: list[Type]
+        # operations.py adds packed_field_size to the types
+        from pydrofoil import operations
         self.internaltyps = tuple((Packed(typ) if typ.packed_field_size else typ) for typ in typs)
         self.fieldtyps = {}
         self.internalfieldtyps = {}

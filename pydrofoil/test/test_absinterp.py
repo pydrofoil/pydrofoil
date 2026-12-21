@@ -2275,3 +2275,29 @@ def test_loop_bug():
     graph = Graph("zFloorPow2_specialized_i", [zx], block0, True)
     values = analyze(graph, fakecodegen)
     assert values[block3][i5].contains_range(Range(0, None))
+
+
+def test_remove_rangecheck_implied_by_range():
+    zn = Argument("zn", MachineInt())
+    block0 = Block()
+    block0.emit(
+        RangeCheck, "$rangecheck",
+        [zn, IntConstant(MININT), IntConstant(MAXINT), StringConstant("a")],
+        Unit(), None, None,
+    )
+    block0.emit(
+        RangeCheck, "$rangecheck",
+        [zn, IntConstant(0), IntConstant(10), StringConstant("b")],
+        Unit(), None, None,
+    )
+    block0.emit(
+        RangeCheck, "$rangecheck",
+        [zn, IntConstant(-5), UnitConstant.UNIT, StringConstant("c")],
+        Unit(), None, None,
+    )
+    block0.next = Return(zn, None)
+    graph = Graph("f", [zn], block0)
+    optimize_with_range_info(graph, fakecodegen)
+    # only the first check can't fail for every machine int
+    messages = [op.args[3].string for op in block0.operations]
+    assert messages == ["b", "c"]

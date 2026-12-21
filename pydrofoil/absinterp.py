@@ -1334,6 +1334,17 @@ class IntOpOptimizer(ir.LocalOptimizer):
             arg0, (ir.IntConstant, ir.MachineIntConstant, ir.BooleanConstant)
         ):
             return ir.REMOVE
+        # a check that the type of the value already implies can't fail. (the
+        # ranges in self.current_values can't be used for this, they are the
+        # ones at the end of the block, so they include what the check itself
+        # established)
+        if arg0.resolved_type in INT_TYPES:
+            low = arg1.number if isinstance(arg1, ir.IntConstant) else None
+            high = arg2.number if isinstance(arg2, ir.IntConstant) else None
+            if Range(low, high).contains_range(
+                default_for_type(arg0.resolved_type)
+            ):
+                return ir.REMOVE
         if (
             arg0.resolved_type is types.Int()
             and isinstance(arg1, ir.IntConstant)

@@ -4,14 +4,22 @@ import threading
 import time
 import subprocess
 
+import pytest
+
 PORT = 12345
-EXECUTABLE = os.path.join(os.path.dirname(__file__), "../../../../sail-riscv/test/riscv-tests/rv64ui-p-add.elf")
+# entry point 0x80000000, the first instruction is a jal to 0x8000004c
+EXECUTABLE = os.path.join(os.path.dirname(__file__), "../../../input/rv64ui-p-addi.elf")
 GDB = "/opt/riscv/bin/riscv64-unknown-elf-gdb"
 
 def start_server():
     start_gdb_server(EXECUTABLE, PORT)
 
 def test_real_gdb():
+    try:
+        subprocess.run([GDB, "--version"], check=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("needs a RISC-V gdb at " + GDB)
     server = threading.Thread(target=start_server)
     server.start()
 
@@ -26,8 +34,8 @@ def test_real_gdb():
         "-ex", "info registers pc"], 
         stdout=subprocess.PIPE)
     
-    assert b"0x1000" in gdb.stdout
-    assert b"0x1004" in gdb.stdout
+    assert b"0x80000000" in gdb.stdout
+    assert b"0x8000004c" in gdb.stdout
 
     stop_gdb_server()
     server.join()

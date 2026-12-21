@@ -26,6 +26,13 @@ def test_step_callback():
     cpu.step()
     assert has_been_called
 
+def test_read_register_returns_int():
+    cpu = pyrudder.RISCV64()
+    cpu.write_register("x5", 123)
+    assert type(cpu.read_register("x5")) is int
+    assert cpu.read_register("x5") == 123
+    assert type(cpu.read_register("pc")) is int
+
 def test_unknown_register_name():
     cpu = pyrudder.RISCV64()
     with pytest.raises(ValueError):

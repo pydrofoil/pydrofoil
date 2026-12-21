@@ -93,7 +93,8 @@ class RISCV64(BaseRISCV64):
         if name == "x0":
             return 0
 
-        return super().read_register(name)
+        # the model returns the registers as bitvectors
+        return super().read_register(name).unsigned()
     
     def write_register(self, name: str, value: int):
         '''

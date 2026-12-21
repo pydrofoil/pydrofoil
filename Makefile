@@ -69,7 +69,7 @@ pypy-c-pydrofoil-riscv: pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofo
 
 .PHONY: plugin-riscv-tests
 plugin-riscv-tests: pypy2/lib/pypy3.12/site-packages/pytest/__init__.py ## Run the tests of the Pydrofoil RISC-V plugin with the translated PyPy
-	./pypy-c-pydrofoil-riscv -m pytest riscv/pypymodule/test/apptest_plugin.py
+	./pypy-c-pydrofoil-riscv -m pytest riscv/pypymodule/test/apptest_plugin.py riscv/plugin/
 
 .PHONY: plugin-riscv-tests-untranslated
 plugin-riscv-tests-untranslated: pypy_binary/bin/python riscv/riscv_model_RV64.ir riscv/riscv_model_RV32.ir ## Run the tests of the Pydrofoil plugin for the RISC-V model untranslated

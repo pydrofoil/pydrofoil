@@ -21,6 +21,27 @@ from pydrofoil import types, ir, parse, supportcode, bitvector
 # "demanded" casts of results
 
 
+def enum_switch_arg_indexes(graph):
+    """ The indexes of the enum arguments that the graph starts by comparing
+    to a constant, as a match on them does. A specialization for a constant
+    value of such an argument keeps only one case of the match, so it is small
+    even when the graph is big. """
+    next = graph.startblock.next
+    if not isinstance(next, ir.ConditionalGoto):
+        return []
+    cond = next.booleanvalue
+    if not isinstance(cond, ir.Operation) or cond.name != "@eq":
+        return []
+    for arg, other in (cond.args, cond.args[::-1]):
+        if (
+            arg in graph.args
+            and isinstance(arg.resolved_type, types.Enum)
+            and isinstance(other, ir.EnumConstant)
+        ):
+            return [graph.args.index(arg)]
+    return []
+
+
 def usefully_specializable(graph):
     numblocks = 0
     restype = None
@@ -30,6 +51,8 @@ def usefully_specializable(graph):
                 return False
             restype = block.next.value.resolved_type
         numblocks += 1
+    if enum_switch_arg_indexes(graph):
+        return True
     if not any(isinstance(arg.resolved_type, (types.Int, types.GenericBitVector, types.MachineInt, types.Bool)) for arg in graph.args):
         if restype is not types.Int() and restype is not types.GenericBitVector():
             return False
@@ -53,6 +76,11 @@ class Specializer(object):
                 anticipated = optimizer.anticipated_casts.get(graph.startblock, set())
                 if (arg, types.MachineInt()) in anticipated:
                     self.demanded_argtyps[index] = types.MachineInt()
+        self.enum_switch_args = enum_switch_arg_indexes(graph)
+        # every case of a match on an enum can get its own specialization
+        self.max_variants = 64 + sum(
+            len(self.argtyps[index].elements) for index in self.enum_switch_args
+        )
         self.cache = {}
         self.codegen = codegen
         self.dependencies = set()
@@ -70,7 +98,7 @@ class Specializer(object):
                 return None # recursive graph building, will be fixed later
             stubgraph, restype = value
         else:
-            if len(self.cache) > 64:
+            if len(self.cache) > self.max_variants:
                 self.codegen.print_debug_msg("TOO MANY VARIANTS!", self.graph.name)
                 return None
             self.cache[key] = None # meaning "in progress"
@@ -139,6 +167,8 @@ class Specializer(object):
                     sargs.append(str(value).replace('-', 'minus'))
                     if typ is types.Bool():
                         callargs.append(ir.BooleanConstant.TRUE if value else ir.BooleanConstant.FALSE)
+                    elif isinstance(typ, types.Enum):
+                        callargs.append(ir.EnumConstant(value, typ))
                     else:
                         assert typ is types.MachineInt()
                         callargs.append(ir.MachineIntConstant(value))
@@ -269,7 +299,12 @@ class Specializer(object):
         key = []
         args = []
         useful = False
-        for arg, argtyp, demanded_argtyp in zip(call.args, self.argtyps, self.demanded_argtyps):
+        for index, (arg, argtyp, demanded_argtyp) in enumerate(zip(call.args, self.argtyps, self.demanded_argtyps)):
+            if index in self.enum_switch_args and isinstance(arg, ir.EnumConstant):
+                key.append((argtyp, arg.variant))
+                args.append(arg)
+                useful = True
+                continue
             if argtyp is types.Int() or argtyp is types.MachineInt():
                 try:
                     arg = optimizer._extract_machineint(arg)

@@ -1543,7 +1543,11 @@ def iterblockops(blocks):
 class __extend__(parse.Function):
     def make_code(self, codegen):
         from pydrofoil.ir import construct_ir, should_inline
-        from pydrofoil.specialize import Specializer, usefully_specializable
+        from pydrofoil.specialize import (
+            Specializer,
+            usefully_specializable,
+            enum_switch_arg_indexes,
+        )
         from pydrofoil.splitgraph import split_completely
 
         pyname = codegen.getname(self.name)
@@ -1585,8 +1589,12 @@ class __extend__(parse.Function):
         inlinable = should_inline(graph, codegen.should_inline)
         if inlinable:
             codegen.inlinable_functions[self.name] = graph
-        elif graph.has_more_than_n_blocks(150) and not (
-            graph.has_loop and usefully_specializable(graph)
+        elif (
+            graph.has_more_than_n_blocks(150)
+            and not (graph.has_loop and usefully_specializable(graph))
+            and not (
+                enum_switch_arg_indexes(graph) and usefully_specializable(graph)
+            )
         ):
             codegen.print_debug_msg("splitting", self.name)
             functyp = codegen.globalnames[self.name].typ

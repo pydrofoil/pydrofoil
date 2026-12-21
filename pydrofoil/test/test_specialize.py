@@ -792,3 +792,40 @@ def test_spec_bug():
     spec = Specializer(graph, codegen)
     key = ((MachineInt(), 64), (MachineInt(), None))
     res = spec._make_stub(key) # used to crash
+
+
+def test_specialize_enum_match():
+    # a match on an enum argument: each constant gets a specialization that
+    # contains only its own case, however many blocks the graph has
+    ext = Enum('zext', tuple('zE%s' % i for i in range(130)))
+    zx = Argument('zx', ext)
+    startblock = block = Block()
+    for i in range(130):
+        caseblock = Block()
+        nextblock = Block()
+        cond = block.emit(Operation, '@eq', [EnumConstant('zE%s' % i, ext), zx], Bool(), None, None)
+        block.next = ConditionalGoto(cond, caseblock, nextblock)
+        value = caseblock.emit(GlobalRead, 'zsupported%s' % i, [], Bool(), None, None)
+        caseblock.next = Return(value)
+        block = nextblock
+    block.next = Return(BooleanConstant.FALSE)
+    graph = Graph('supports', [zx], startblock)
+    assert graph.has_more_than_n_blocks(150)
+
+    assert usefully_specializable(graph)
+
+    fakecodegen = FakeCodeGen()
+    spec = Specializer(graph, fakecodegen)
+    fakecodegen.specialization_functions['supports'] = spec
+
+    block = Block()
+    calls = [block.emit(Operation, 'supports', [EnumConstant('zE%s' % i, ext)], Bool(), None, None)
+             for i in range(130)]
+    block.next = Return(calls[-1])
+    calling_graph = Graph("call_supports", [], block)
+    opt = SpecializingOptimizer(calling_graph, fakecodegen)
+    opt.optimize()
+    assert len(spec.cache) == 130  # more than the usual limit of 64 variants
+    for (specialized_graph, _) in spec.cache.values():
+        light_simplify(specialized_graph, fakecodegen)
+        assert len(list(specialized_graph.iterblocks())) == 1

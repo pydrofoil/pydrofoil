@@ -1617,6 +1617,11 @@ class __extend__(parse.Function):
     def emit_regular_function(self, graph, codegen, pyname):
         from pydrofoil.ir import Return
 
+        functyp = self.resolved_type
+        if graph.name != self.name:
+            # a part of a function that was split, it has its own arguments
+            functyp = codegen.globalnames[graph.name].typ
+
         with self._scope(codegen, pyname, actual_args=graph.args):
             emit_function_code(graph, self, codegen)
         argument_converters = (
@@ -1640,7 +1645,7 @@ class __extend__(parse.Function):
                 pyname,
                 argument_converters,
                 result_converter,
-                repr(self.resolved_type),
+                repr(functyp),
             )
         )
         codegen.emit()

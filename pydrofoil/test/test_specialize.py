@@ -826,6 +826,12 @@ def test_specialize_enum_match():
     opt = SpecializingOptimizer(calling_graph, fakecodegen)
     opt.optimize()
     assert len(spec.cache) == 130  # more than the usual limit of 64 variants
+    from pydrofoil.mangle import demangle
+    names = [graph.name for (graph, _) in spec.cache.values()]
+    # like the names that makecode gives the plugin
+    demangled = [demangle("z" + name).replace("speciali\x8cd", "specialized")
+                 for name in names]
+    assert "supports_specialized_E7" in demangled
     for (specialized_graph, _) in spec.cache.values():
         light_simplify(specialized_graph, fakecodegen)
         assert len(list(specialized_graph.iterblocks())) == 1

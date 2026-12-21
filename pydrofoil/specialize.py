@@ -164,7 +164,13 @@ class Specializer(object):
                     sargs.append('bv%s' % (typ.width, ))
             else:
                 if value is not None:
-                    sargs.append(str(value).replace('-', 'minus'))
+                    if isinstance(typ, types.Enum):
+                        # without the z of the mangled name, so that the name
+                        # of the function demangles to the name of the variant
+                        assert value.startswith("z")
+                        sargs.append(value[1:])
+                    else:
+                        sargs.append(str(value).replace('-', 'minus'))
                     if typ is types.Bool():
                         callargs.append(ir.BooleanConstant.TRUE if value else ir.BooleanConstant.FALSE)
                     elif isinstance(typ, types.Enum):

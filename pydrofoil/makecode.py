@@ -358,7 +358,11 @@ class Codegen(specialize.FixpointSpecializer):
         self.level = oldlevel
 
     def emit(self, line=""):
-        if self.level == 0 and line.startswith(("def ", "class ")):
+        if (
+            self.level == 0
+            and line.startswith(("def ", "class "))
+            and not (self.code and self.code[-1].startswith("@"))
+        ):
             self.code.append("")
         if not line.strip():
             self.code.append("")

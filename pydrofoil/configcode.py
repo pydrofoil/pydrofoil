@@ -130,6 +130,8 @@ class ConfigCodegen(object):
         with codegen.emit_indent("class Config(configsupport.ConfigBase):"):
             names = [name for name, _, _ in self.fields] + self.lets
             emit("_attrs_ = _immutable_fields_ = %r" % (names,))
+            # reads every setting, too many constants for a JIT code
+            emit("@jit.dont_look_inside")
             with codegen.emit_indent("def __init__(self, json):"):
                 emit("pass")
                 for (fieldname, key, typ), converter in zip(self.fields, converters):
@@ -139,6 +141,7 @@ class ConfigCodegen(object):
         with codegen.emit_indent("def load_config(source):"):
             emit('""" Create a Config from a string with JSON. Raises configsupport.ConfigError """')
             emit("return Config(configsupport.load(source, _config_schema, _config_fixed))")
+        emit("@jit.dont_look_inside")
         with codegen.emit_indent("def config_init(machine):"):
             emit("pass")
             for line in codegen.configinit:

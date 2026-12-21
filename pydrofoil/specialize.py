@@ -448,6 +448,10 @@ class FixpointSpecializer(object):
         self.all_graph_by_name = {} # type: dict[str, ir.Graph]
         self.method_graphs_by_name = {} # type: dict[str, dict[str, ir.Graph]]
         self.inline_dependencies = defaultdict(set) # graph -> {graphs}
+        # a copy, more are added to it. the caller may make several models
+        # from the same list (e.g. RV32 and RV64)
+        if entrypoints is not None:
+            entrypoints = list(entrypoints)
         self.program_entrypoints = entrypoints  # type: None | list[str]
         # attributes for printing
         self._highlevel_task_msg = ''

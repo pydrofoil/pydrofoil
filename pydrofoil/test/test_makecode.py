@@ -467,6 +467,16 @@ fn zinitializze_registers(zgsz32) {
         d['func_zmain'](machine, wrong)
 
 
+def test_entrypoints_list_not_changed():
+    # several models can be made with the same list of entry points, the
+    # codegen must not add its extra entry points to it
+    entrypoints = ["zmain"]
+    c = Codegen(set(), entrypoints=entrypoints)
+    c.add_extra_entrypoint("zmain_part")
+    assert entrypoints == ["zmain"]
+    assert c.program_entrypoints == ["zmain", "zmain_part"]
+
+
 def test_enum_name_conversion():
     support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
     res = parse_and_make_code("""

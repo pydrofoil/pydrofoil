@@ -613,7 +613,9 @@ class Codegen(specialize.FixpointSpecializer):
                 self.emit("return True")
             emit_pypy_typ = False
             if len(structtyp.names) == 1:  # for now
-                fieldtyp = structtyp.fieldtyps[structtyp.names[0]]
+                name = structtyp.names[0]
+                fieldtyp = structtyp.fieldtyps[name]
+                internalfieldtyp = structtyp.internalfieldtyps[name]
                 self.emit(
                     "_convert_from = staticmethod(%s)"
                     % fieldtyp.convert_from_pypy
@@ -624,17 +626,18 @@ class Codegen(specialize.FixpointSpecializer):
                 self.emit("@staticmethod")
                 with self.emit_indent("def convert_to_pypy(space, self):"):
                     self.emit(
-                        "return %s._convert_to(space, self.%s)"
-                        % (pyname, structtyp.names[0])
+                        "return %s._convert_to(space, %s)"
+                        % (pyname, internalfieldtyp.packed_field_read(
+                            "self.%s" % name))
                     )
                 self.emit("@staticmethod")
                 with self.emit_indent(
                     "def convert_from_pypy(space, w_value):"
                 ):
-                    self.emit(
-                        "return %s(%s._convert_from(space, w_value))"
-                        % (pyname, pyname)
-                    )
+                    value = "%s._convert_from(space, w_value)" % (pyname,)
+                    if isinstance(internalfieldtyp, types.Packed):
+                        value = fieldtyp.packed_field_pack(value)
+                    self.emit("return %s(%s)" % (pyname, value))
             elif structtyp.tuplestruct:
                 self.emit("@staticmethod")
                 with self.emit_indent("def convert_to_pypy(space, self):"):

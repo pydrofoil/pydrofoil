@@ -467,6 +467,28 @@ fn zinitializze_registers(zgsz32) {
         d['func_zmain'](machine, wrong)
 
 
+def test_single_field_struct_packed_conversion():
+    s = """
+struct zpc {
+  zbits: %bv128
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    # the field is packed into two attributes, the conversions must unpack
+    # and pack it
+    assert "def __init__(self, zbits):\n        (self.zbits_val, self.zbits_data) = zbits" in res
+    assert "._convert_to(space, bitvector.BitVector.unpack(128, *(self.zbits_val, self.zbits_data)))" in res
+    assert "._convert_from(space, w_value).pack()[1:])" in res
+
+
 def test_new_sail_struct_result_constructed_in_place():
     s = """
 struct ztup {

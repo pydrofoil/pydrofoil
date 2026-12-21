@@ -1999,7 +1999,9 @@ def parse_flag(argv, flagname, longname=""):
 
 
 class RegistersBase(object):
-    _immutable_fields_ = []
+    # set once in the __init__ of every generated Machine. declared here too,
+    # with several models in one binary the field belongs to this class
+    _immutable_fields_ = ["g"]
     _attrs_ = [
         "have_exception",
         "throw_location",

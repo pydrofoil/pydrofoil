@@ -2747,3 +2747,51 @@ def test_big_integer_slice(value, length, start):
     res = i.slice(length, start)
     assert res.size() == length
     assert res.tolong() == (value >> start) % 2 ** length
+
+
+def test_compare_unsigned64():
+    values = [r_uint(0), r_uint(1), r_uint(2 ** 63), r_uint(-1)]
+    for i, a in enumerate(values):
+        for j, b in enumerate(values):
+            assert supportcode.lt_unsigned64(None, a, b) == (i < j)
+            assert supportcode.lteq_unsigned64(None, a, b) == (i <= j)
+            assert supportcode.gt_unsigned64(None, a, b) == (i > j)
+            assert supportcode.gteq_unsigned64(None, a, b) == (i >= j)
+
+
+def test_string_drop_take():
+    s = "0x80000000"
+    assert supportcode.string_drop(None, s, Integer.fromint(2)) == "80000000"
+    assert supportcode.string_take(None, s, Integer.fromint(2)) == "0x"
+    assert supportcode.string_drop(None, s, Integer.fromint(0)) == s
+    assert supportcode.string_take(None, s, Integer.fromint(0)) == ""
+    assert supportcode.string_drop(None, s, Integer.fromint(20)) == ""
+    assert supportcode.string_take(None, s, Integer.fromint(20)) == s
+    big = Integer.fromint(2 ** 62).mul(Integer.fromint(16))
+    assert supportcode.string_drop(None, s, big) == ""
+    assert supportcode.string_take(None, s, big) == s
+
+
+
+def test_tmod_unsigned_bv64_i():
+    for a in [0, 1, 5, 4095, 2 ** 63 - 1, 2 ** 63, 2 ** 63 + 5, 2 ** 64 - 1]:
+        for b in [1, 2, 3, 4, 7, 8, 4096, sys.maxint, -1, -4, -7, -sys.maxint - 1]:
+            res = supportcode.tmod_unsigned_bv64_i(None, r_uint(a), b)
+            expected = supportcode.tmod_int(
+                None, bitvector.Integer.fromlong(a), bitvector.Integer.fromint(b))
+            assert res == expected.toint()
+    with pytest.raises(ZeroDivisionError):
+        supportcode.tmod_int(None, bitvector.Integer.fromint(5), bitvector.Integer.fromint(0))
+    with pytest.raises(ZeroDivisionError):
+        supportcode.tmod_unsigned_bv64_i(None, r_uint(5), 0)
+
+
+def test_lteq_add4_unsigned_bv64_i():
+    values = [0, 1, 5, 2 ** 63, 2 ** 64 - 1, 2 ** 64 - 8]
+    for a in values:
+        for b in [0, 1, 8, -1, -8, sys.maxint, -sys.maxint - 1]:
+            for c in values:
+                for d in values:
+                    res = supportcode.lteq_add4_unsigned_bv64_i(
+                        None, r_uint(a), b, r_uint(c), r_uint(d))
+                    assert res == (a + b <= c + d)

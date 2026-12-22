@@ -25,6 +25,10 @@ def mangle(str_in):
     return "".join(out)
 
 def demangle(str_in):
+    if not str_in.startswith("z"):
+        # not mangled. Sail doesn't mangle the names of the functions it
+        # makes itself, e.g. the ..._pure_core ones
+        return str_in
     out = []
     next_encoded = False
     for i in range(1, len(str_in)):

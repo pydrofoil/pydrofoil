@@ -127,8 +127,6 @@ make_dummy("platform_barrier")
 make_dummy("print_mem_access")
 make_dummy("print_platform")
 make_dummy("print_reg")
-make_dummy("string_drop")
-make_dummy("string_take")
 make_dummy("string_startswith")
 make_dummy("sub_nat")
 make_dummy("wakeup_request")
@@ -810,6 +808,13 @@ def lteq_unsigned64(machine, ua, ub):
 
 
 @purefunction
+def gt_unsigned64(machine, ua, ub):
+    assert isinstance(ua, r_uint)
+    assert isinstance(ub, r_uint)
+    return ua > ub
+
+
+@purefunction
 def gteq_unsigned64(machine, ua, ub):
     assert isinstance(ua, r_uint)
     assert isinstance(ub, r_uint)
@@ -843,6 +848,21 @@ def add_unsigned_bv64_unsigned_bv64_wrapped_res(machine, a, b):
         return a.add(b)
     else:
         return Integer.from_ruint(res)
+
+
+@purefunction
+def lteq_add4_unsigned_bv64_i(machine, a, b, c, d):
+    """ unsigned(a) + b <= unsigned(c) + unsigned(d), for 64 bit bitvectors a,
+    c, d and a machine int b """
+    if b >= 0:
+        x = a + r_uint(b)
+        y = c + d
+        if x >= a and y >= c:  # both unsigned adds don't overflow
+            return x <= y
+    # slow path, unlikely
+    x = bitvector.Integer.from_ruint(a).int_add(b)
+    y = bitvector.Integer.from_ruint(c).add(bitvector.Integer.from_ruint(d))
+    return x.le(y)
 
 
 @purefunction
@@ -953,6 +973,21 @@ def tdiv_int_i_i(machine, a, b):
 @objectmodel.specialize.argtype(1)
 def tmod_int(machine, ia, ib):
     return ia.tmod(ib)
+
+
+@purefunction
+def tmod_unsigned_bv64_i(machine, a, b):
+    """ tmod_int(unsigned(a), b) for a 64 bit bitvector a and a machine int b.
+    the result always fits: it's smaller than abs(b) <= 2 ** 63 """
+    if b > 0:
+        if b & (b - 1) == 0:
+            return intmask(a & r_uint(b - 1))
+        return intmask(a % r_uint(b))
+    if b == 0:
+        # whatever the general case does
+        return tmod_int(machine, Integer.from_ruint(a), Integer.fromint(b)).toint()
+    # the result of tmod has the sign of the dividend
+    return intmask(a % (r_uint(0) - r_uint(b)))
 
 
 @purefunction
@@ -1408,6 +1443,26 @@ def string_length(machine, s):
     return Integer.fromint(len(s))
 
 
+def _string_index(s, n):
+    # n is a nat, it can be bigger than the string
+    try:
+        index = n.toint()
+    except ValueError:
+        return len(s)
+    assert index >= 0
+    return min(index, len(s))
+
+
+@purefunction
+def string_drop(machine, s, n):
+    return s[_string_index(s, n):]
+
+
+@purefunction
+def string_take(machine, s, n):
+    return s[:_string_index(s, n)]
+
+
 # softfloat
 
 
@@ -1852,14 +1907,13 @@ def fast_read_mem_i_bv_i_isfetch(machine, addr_size, addr, n, isfetch):
 
 @jit.unroll_safe
 def _platform_read_mem_slowpath(machine, mem, read_kind, addr, n):
-    value = None
-    for i in range(n - 1, -1, -1):
+    # starts with the most significant byte. no None as the start value,
+    # that made the annotator specialize the users of the result for None
+    assert n > 0
+    value = bitvector.SmallBitVector(8, mem.read(addr + n - 1, 1))
+    for i in range(n - 2, -1, -1):
         byteval = mem.read(addr + i, 1)
-        nextbyte = bitvector.SmallBitVector(8, byteval)
-        if value is None:
-            value = nextbyte
-        else:
-            value = value.append(nextbyte)
+        value = value.append(bitvector.SmallBitVector(8, byteval))
     return value
 
 
@@ -1945,7 +1999,9 @@ def parse_flag(argv, flagname, longname=""):
 
 
 class RegistersBase(object):
-    _immutable_fields_ = []
+    # set once in the __init__ of every generated Machine. declared here too,
+    # with several models in one binary the field belongs to this class
+    _immutable_fields_ = ["g"]
     _attrs_ = [
         "have_exception",
         "throw_location",
@@ -1973,8 +2029,9 @@ class LetsBase(object):
 
 
 class Globals(object):
-    _immutable_fields_ = ["mem"]
+    _immutable_fields_ = ["mem", "config"]
     _pydrofoil_enum_read_ifetch_value = -1
+    config = None  # only used if the model has a runtime configuration
 
     def __init__(self):
         from pydrofoil import mem as mem_mod

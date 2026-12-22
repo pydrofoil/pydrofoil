@@ -41,3 +41,8 @@ def my_write_mem(machine, addr, val):
 def my_print_debug(machine, cycle_count, pc, a, d):
     print "PC: %s, A: %s, D: %s, cycle count: %s" % (pc, a, d, cycle_count)
 
+
+
+def tuple_extern_for_test(machine, a, b):
+    # used by test_makecode.test_extern_returning_tuple
+    return a + b, a == b

@@ -279,6 +279,8 @@ class GDBServer:
     def eventloop(self, port):
         import socket
         serversocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # so that the server can be restarted right away
+        serversocket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             serversocket.bind(("localhost", port))
             serversocket.listen()

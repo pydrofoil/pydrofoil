@@ -467,6 +467,60 @@ fn zinitializze_registers(zgsz32) {
         d['func_zmain'](machine, wrong)
 
 
+def test_entrypoints_list_not_changed():
+    # several models can be made with the same list of entry points, the
+    # codegen must not add its extra entry points to it
+    entrypoints = ["zmain"]
+    c = Codegen(set(), entrypoints=entrypoints)
+    c.add_extra_entrypoint("zmain_part")
+    assert entrypoints == ["zmain"]
+    assert c.program_entrypoints == ["zmain", "zmain_part"]
+
+
+def test_enum_name_conversion():
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code("""
+enum zzzvk_funct {
+  zzzero,
+  zJGT
+}
+""", support_code)
+    d = {}
+    exec py.code.Source(res).compile() in d
+    cls = d['Enum_zzzvk_funct']
+    # the names are demangled, not just stripped of all leading z
+    assert cls.convert_name_to_value('zero') == cls.zzzero
+    assert cls.convert_name_to_value('JGT') == cls.zJGT
+    assert cls.convert_value_to_name(cls.zzzero) == 'zero'
+    assert cls.convert_value_to_name(cls.zJGT) == 'JGT'
+    with pytest.raises(ValueError):
+        cls.convert_name_to_value('JLT')
+    with pytest.raises(ValueError):
+        cls.convert_value_to_name(cls.zJGT + 1)
+
+
+def test_single_field_struct_packed_conversion():
+    s = """
+struct zpc {
+  zbits: %bv128
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    # the field is packed into two attributes, the conversions must unpack
+    # and pack it
+    assert "def __init__(self, zbits):\n        (self.zbits_val, self.zbits_data) = zbits" in res
+    assert "._convert_to(space, bitvector.BitVector.unpack(128, *(self.zbits_val, self.zbits_data)))" in res
+    assert "._convert_from(space, w_value).pack()[1:])" in res
+
+
 def test_new_sail_struct_result_constructed_in_place():
     s = """
 struct ztup {
@@ -591,3 +645,53 @@ fn zmain(zx) {
     with pytest.raises(Exception) as info:
         parse_and_make_code(s, "")
     assert "couldn't generate code for 1 declarations" in str(info.value)
+
+
+def test_extern_returning_tuple():
+    s = """
+#tuplestruct ztuplez3z5bv64_z5bool ztuplez3z5bv64_z5bool0 ztuplez3z5bv64_z5bool1
+
+struct ztuplez3z5bv64_z5bool {
+  ztuplez3z5bv64_z5bool0: %bv64,
+  ztuplez3z5bv64_z5bool1: %bool
+}
+
+val zext = "tuple_extern_for_test" : (%bv64, %bv64) ->  %struct ztuplez3z5bv64_z5bool
+
+val zmain : (%bv64, %bv64) ->  %bool
+
+fn zmain(zx, zy) {
+  zz40 : %struct ztuplez3z5bv64_z5bool `0 1:1-1:2;
+  zz40 = zext(zx, zy) `0 1:1-1:2;
+  zz41 : %bv64 `0 1:1-1:2;
+  zz41 = zz40.ztuplez3z5bv64_z5bool0 `0 1:1-1:2;
+  zz42 : %bool `0 1:1-1:2;
+  zz42 = @eq(zz41, 0x0000000000000004) `0 1:1-1:2;
+  jump zz42 goto 9 `0 1:1-1:2;
+  return = false `0 1:1-1:2;
+  end;
+  return = zz40.ztuplez3z5bv64_z5bool1 `0 1:1-1:2;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(zgsz32) {
+  return = () `0 4:1-4:2;
+  end;
+}
+"""
+    support_code = "from pydrofoil.test.nand2tetris import supportcodenand as supportcode"
+    res = parse_and_make_code(s, support_code)
+    decorator = res.index("@objectmodel.try_inline")
+    assert res.index("def extern_zext(machine, a0, a1):") > decorator
+    d = {}
+    exec py.code.Source(res).compile() in d
+    machine = d['Machine']()
+    # the sum is 4 and the arguments are equal
+    assert d['func_zmain'](machine, r_uint(2), r_uint(2)) is True
+    assert d['func_zmain'](machine, r_uint(1), r_uint(3)) is False
+    assert d['func_zmain'](machine, r_uint(1), r_uint(1)) is False
+    res = d['extern_zext'](machine, r_uint(2), r_uint(2))
+    assert res.ztuplez3z5bv64_z5bool0 == 4
+    assert res.ztuplez3z5bv64_z5bool1 is True

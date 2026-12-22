@@ -21,61 +21,76 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-24.04]
 
     steps:
     - uses: actions/checkout@v4
-
-    - uses: actions/checkout@v4
       with:
-        repository: riscv/sail-riscv
-        path: sail-riscv
-        # the version that the model in riscv/ was generated from, newer ones
-        # don't contain the binaries of the tests any more
-        ref: 87f8bb34d629163563515a82102c48b722ab9058
+        submodules: recursive
 
     - name: Set up PyPy 2.7
       uses: actions/setup-python@v5
       with:
         python-version: "pypy-2.7-v7.3.17"
 
-    - name: install dependencies and create virtualenv
+    - name: Download PyPy and install dependencies
       run: |
         make pypy_binary/bin/python
         make pypy2/rpython/bin/rpython
 
-    - name: Test with pytest
+    # the IR and the configuration schema are not checked in
+    - name: Restore cached IR
+      id: cache-ir-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          riscv/riscv_model_RV64.ir
+          riscv/riscv_model_RV32.ir
+          riscv/config/schema_RV64.json
+          riscv/config/schema_RV32.json
+          riscv/z3_cache
+        key: riscv-${{ matrix.os }}-${{ hashFiles('opam-state.export', 'jibplugin/*.ml', 'riscv/config/fixed_RV*.json', 'sail-riscv/model/**') }}
+        # for an older version rebuild the IR, but reuse its z3 results
+        restore-keys: riscv-${{ matrix.os }}-
+
+    - name: Build IR file
+      if: steps.cache-ir-restore.outputs.cache-hit != 'true'
       run: |
-        make pypy_binary/bin/python pypy2/rpython/bin/rpython pydrofoil/softfloat/SoftFloat-3e/build/Linux-RISCV-GCC/softfloat.o
+        sudo apt-get update
+        sudo apt install -y opam zlib1g-dev pkg-config libgmp-dev z3
+        opam init --disable-sandboxing -y
+        make regen-riscv-ir-files
+
+    - name: Save cached IR
+      if: steps.cache-ir-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          riscv/riscv_model_RV64.ir
+          riscv/riscv_model_RV32.ir
+          riscv/config/schema_RV64.json
+          riscv/config/schema_RV32.json
+          riscv/z3_cache
+        key: ${{ steps.cache-ir-restore.outputs.cache-primary-key }}
+
+    - name: Unit tests
+      run: |
+        make pydrofoil/softfloat/berkeley-softfloat-3/build/pydrofoil/softfloat.o
         ./pypy_binary/bin/python -X faulthandler pypy2/pytest.py -v pydrofoil/ riscv/
 
     - name: Test Coverage for Bitvectors, Integers and Reals
-      if: matrix.os == 'ubuntu-22.04'
       run: |
         HYPOTHESIS_PROFILE=coverage ./pypy_binary/bin/python -m coverage run pypy2/pytest.py -v pydrofoil/test/test_supportcode.py pydrofoil/test/test_real.py
         ./pypy_binary/bin/python -m coverage report --include=pydrofoil/bitvector.py --fail-under=99 -m
         ./pypy_binary/bin/python -m coverage report --include=pydrofoil/real.py --fail-under=95 -m
 
-    - name: Translate and run binary
+    - name: Translate
       run: |
         make pydrofoil-riscv
 
-    - name: version
+    - name: Run the riscv-tests
       run: |
-        ./pydrofoil-riscv --version
-
-    - name: Run two RISC-V tests
-      run: |
-        ./pydrofoil-riscv riscv/input/rv64ui-p-addi.elf
-        ./pydrofoil-riscv --rv32 riscv/input/rv32ui-p-addi.elf
-
-    - name: Run all RISC-V tests
-      run: |
-        RISCVMODELCHECKOUT=sail-riscv ./pypy_binary/bin/python run_riscv_tests.py
-
-    - name: Boot Linux
-      run: |
-        ./pydrofoil-riscv --jit off riscv/input/rv64-linux-4.15.0-gcc-7.2.0-64mb.bbl -l 230000000
+        make riscv-tests
 
     - name: Upload binary
       uses: actions/upload-artifact@v4
@@ -96,4 +111,3 @@ jobs:
       with:
         name: event.json-${{ matrix.os }}
         path: ${{ github.event_path }}
-

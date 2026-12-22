@@ -5,6 +5,7 @@ from pydrofoil.types import *
 from pydrofoil.ir import *
 
 class FakeCodeGen:
+    config = None
     builtin_names = {"zz5izDzKz5i64": "int_to_int64", "zz5i64zDzKz5i": "int64_to_int"}
     inlinable_functions = {}
     specialization_functions = {}
@@ -5130,3 +5131,258 @@ def test_available_int64_is_found_without_endless_loop():
     light_simplify(graph, C())
     res = "\n".join(print_graph_construction(graph))
     assert res.count('zz5izDzKz5i64') == 1
+
+
+def test_dont_inline_field_access_with_function_name():
+    # a struct field and a function can have the same name, eg the field
+    # trap of ExceptionContext and the function trap in sail-riscv
+    from pydrofoil import operations  # adds the attributes Struct needs
+    zexc = Argument('zexc', Bool())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@not', [zexc], Bool(), None, None)
+    block0.next = Return(i1, None)
+    trapgraph = Graph('ztrap', [zexc], block0)
+
+    structtyp = Struct('zctx', ('ztrap',), (Bool(),))
+    zctx = Argument('zctx', structtyp)
+    block0 = Block()
+    i2 = block0.emit(FieldAccess, 'ztrap', [zctx], Bool(), None, None)
+    block0.next = Return(i2, None)
+    graph = Graph('zf', [zctx], block0)
+
+    codegen = FakeCodeGen()
+    codegen.inlinable_functions = {'ztrap': trapgraph}
+    inline(graph, codegen)
+    assert graph.startblock.operations == [i2]
+
+
+def test_int_to_int64_of_shift_and_add():
+    # int_to_int64(8 * i + 7), the index of the highest bit of a byte
+    i = Argument('i', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@shl_int_i_i_wrapped_res', [i, MachineIntConstant(3)], Int(), None, None)
+    i2 = block0.emit(Operation, '@add_o_i_wrapped_res', [i1, MachineIntConstant(7)], Int(), None, None)
+    i3 = block0.emit(Operation, 'int_to_int64', [i2], MachineInt(), None, 'zz4')
+    block0.next = Return(i3)
+    graph = Graph('f', [i], block0)
+    check_optimize(graph, '''
+i = Argument('i', MachineInt())
+block0 = Block()
+i1 = block0.emit(Operation, '@shl_int_i_i_must_fit', [i, MachineIntConstant(3)], MachineInt(), None, None)
+i2 = block0.emit(Operation, '@add_i_i_must_fit', [i1, MachineIntConstant(7)], MachineInt(), None, 'zz4')
+block0.next = Return(i2, None)
+graph = Graph('f', [i], block0)
+''')
+
+
+def test_int_to_int64_of_shift_and_too_big_add():
+    # 8 * i + 8 can fit when 8 * i doesn't, so the add stays an Integer one
+    i = Argument('i', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@shl_int_i_i_wrapped_res', [i, MachineIntConstant(3)], Int(), None, None)
+    i2 = block0.emit(Operation, '@add_o_i_wrapped_res', [i1, MachineIntConstant(8)], Int(), None, None)
+    i3 = block0.emit(Operation, 'int_to_int64', [i2], MachineInt(), None, 'zz4')
+    block0.next = Return(i3)
+    graph = Graph('f', [i], block0)
+    optimize(graph, fakecodegen)
+    names = [op.name for op in block0.operations]
+    assert '@add_o_i_wrapped_res' in names
+
+
+def test_unsigned_bv64_compare_with_constant():
+    x = Argument('x', SmallFixedBitVector(64))
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [x, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, 'gteq', [i1, IntConstant(4095)], Bool(), None, None)
+    block0.next = Return(i2)
+    graph = Graph('f', [x], block0)
+    check_optimize(graph, '''
+x = Argument('x', SmallFixedBitVector(64))
+block0 = Block()
+i1 = block0.emit(Operation, '@gteq_unsigned64', [x, SmallBitVectorConstant(0xfff, SmallFixedBitVector(64))], Bool(), None, None)
+block0.next = Return(i1, None)
+graph = Graph('f', [x], block0)
+''')
+
+
+def test_tmod_unsigned_bv64():
+    x = Argument('x', SmallFixedBitVector(64))
+    w = Argument('w', MachineInt())
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [x, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, 'zz5i64zDzKz5i', [w], Int(), None, None)
+    i3 = block0.emit(Operation, 'tmod_int', [i1, i2], Int(), None, None)
+    i4 = block0.emit(Operation, 'eq_int', [i3, IntConstant(0)], Bool(), None, None)
+    block0.next = Return(i4)
+    graph = Graph('f', [x, w], block0)
+    check_optimize(graph, '''
+x = Argument('x', SmallFixedBitVector(64))
+w = Argument('w', MachineInt())
+block0 = Block()
+i2 = block0.emit(Operation, '@tmod_unsigned_bv64_i', [x, w], MachineInt(), None, None)
+i3 = block0.emit(Operation, '@eq', [i2, MachineIntConstant(0)], Bool(), None, None)
+block0.next = Return(i3, None)
+graph = Graph('f', [x, w], block0)
+''')
+
+
+def test_lteq_add4_unsigned_bv64_i():
+    # unsigned(a) + w <= unsigned(c) + unsigned(d), like in within_clint
+    a = Argument('a', SmallFixedBitVector(64))
+    w = Argument('w', MachineInt())
+    c = Argument('c', SmallFixedBitVector(64))
+    d = Argument('d', SmallFixedBitVector(64))
+    block0 = Block()
+    i1 = block0.emit(Operation, '@unsigned_bv_wrapped_res', [a, MachineIntConstant(64)], Int(), None, None)
+    i2 = block0.emit(Operation, '@add_o_i_wrapped_res', [i1, w], Int(), None, None)
+    i3 = block0.emit(Operation, '@add_unsigned_bv64_unsigned_bv64_wrapped_res', [c, d], Int(), None, None)
+    i4 = block0.emit(Operation, 'lteq', [i2, i3], Bool(), None, None)
+    block0.next = Return(i4)
+    graph = Graph('f', [a, w, c, d], block0)
+    check_optimize(graph, '''
+a = Argument('a', SmallFixedBitVector(64))
+w = Argument('w', MachineInt())
+c = Argument('c', SmallFixedBitVector(64))
+d = Argument('d', SmallFixedBitVector(64))
+block0 = Block()
+i4 = block0.emit(Operation, '@lteq_add4_unsigned_bv64_i', [a, w, c, d], Bool(), None, None)
+block0.next = Return(i4, None)
+graph = Graph('f', [a, w, c, d], block0)
+''')
+
+
+def _struct_with_field_reads(extra_use):
+    styp = Struct('S', ('f', 'g'), (MachineInt(), MachineInt()))
+    x = Argument('x', MachineInt())
+    y = Argument('y', MachineInt())
+    block0 = Block()
+    c = block0.emit(StructConstruction, 'S', [x, y], styp, None, None)
+    block0.emit(Operation, 'zsome_function', [c], Unit(), None, None)
+    extra_use(block0, c)
+    r = block0.emit(FieldAccess, 'f', [c], MachineInt(), None, None)
+    block0.next = Return(r)
+    return Graph('f', [x, y], block0), x, block0
+
+
+def test_field_of_struct_construction():
+    graph, x, block0 = _struct_with_field_reads(lambda block, c: None)
+    optimize(graph, fakecodegen)
+    # calls can't change the struct
+    assert block0.next.value is x
+
+
+def test_field_of_struct_construction_with_write():
+    def write(block, c):
+        block.emit(FieldWrite, 'f', [c, MachineIntConstant(5)], Unit(), None, None)
+    graph, x, block0 = _struct_with_field_reads(write)
+    optimize(graph, fakecodegen)
+    assert block0.next.value is not x
+
+
+def test_field_of_struct_construction_aliased_by_union():
+    utyp = Union('U', ('SomeS', ), (Struct('S', ('f', 'g'), (MachineInt(), MachineInt())), ))
+    def alias(block, c):
+        u = block.emit(Operation, 'SomeS', [c], utyp, None, None)
+        block.emit(Operation, 'zother_function', [u], Unit(), None, None)
+    graph, x, block0 = _struct_with_field_reads(alias)
+    optimize(graph, fakecodegen)
+    assert block0.next.value is not x
+
+
+class BytesCodeGen(FakeCodeGen):
+    def __init__(self):
+        self.all_graph_by_name = {}
+        for name in ('zto_bytes_le', 'zfrom_bytes_le'):
+            block = Block()
+            block.next = Return(UnitConstant.UNIT)
+            graph = Graph(name + '_specialized_i_o', [], block)
+            graph.specialized_from = name
+            self.all_graph_by_name[graph.name] = graph
+
+
+def test_from_bytes_le_of_to_bytes_le():
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    x = Argument('x', GenericBitVector())
+    block0 = Block()
+    b = block0.emit(Operation, 'zto_bytes_le_specialized_i_o', [n, x], Vec(SmallFixedBitVector(8)), None, None)
+    r = block0.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, b], GenericBitVector(), None, None)
+    block0.next = Return(r)
+    graph = Graph('f', [n, x], block0)
+    optimize(graph, codegen)
+    assert block0.next.value is x
+    assert block0.operations == []  # the unused to_bytes_le is gone too
+
+
+def test_from_bytes_le_of_to_bytes_le_other_size():
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    m = Argument('m', MachineInt())
+    x = Argument('x', GenericBitVector())
+    block0 = Block()
+    b = block0.emit(Operation, 'zto_bytes_le_specialized_i_o', [m, x], Vec(SmallFixedBitVector(8)), None, None)
+    r = block0.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, b], GenericBitVector(), None, None)
+    block0.next = Return(r)
+    graph = Graph('f', [n, m, x], block0)
+    optimize(graph, codegen)
+    assert block0.next.value is r
+
+
+def test_from_bytes_le_of_phi_of_to_bytes_le():
+    # the shape of read_ram after inlining sail_mem_read
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    x = Argument('x', GenericBitVector())
+    empty = Argument('empty', Vec(SmallFixedBitVector(8)))
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    cond = block0.emit(Operation, '@gt', [n, MachineIntConstant(0)], Bool(), None, None)
+    block0.next = ConditionalGoto(cond, block1, block2)
+    b = block1.emit(Operation, 'zto_bytes_le_specialized_i_o', [n, x], Vec(SmallFixedBitVector(8)), None, None)
+    block1.next = Goto(block3)
+    block2.emit(Operation, 'zsomething', [], Unit(), None, None)
+    block2.next = Goto(block3)
+    p = block3.emit_phi([block1, block2], [b, empty], Vec(SmallFixedBitVector(8)))
+    r = block3.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, p], GenericBitVector(), None, None)
+    block3.next = Return(r)
+    graph = Graph('f', [n, x, empty], block0)
+    optimize(graph, codegen)
+    graph.check()
+    # the path with the bytes of x returns x, the other one still converts
+    ops = [op for op, _ in graph.iterblockops()]
+    names = [op.name for op in ops if type(op) is Operation]
+    assert 'zto_bytes_le_specialized_i_o' not in names
+    assert names.count('zfrom_bytes_le_specialized_i_o') == 1
+    (frombytes, ) = [op for op in ops if type(op) is Operation and op.name == 'zfrom_bytes_le_specialized_i_o']
+    assert frombytes.args == [n, empty]
+    phis = [op for op in ops if isinstance(op, Phi)]
+    assert len(phis) == 1
+    assert set(phis[0].prevvalues) == {x, frombytes}
+
+
+def test_from_bytes_le_of_phi_without_to_bytes_le():
+    # nothing would fold, so the call isn't copied into the previous blocks
+    codegen = BytesCodeGen()
+    n = Argument('n', MachineInt())
+    a = Argument('a', Vec(SmallFixedBitVector(8)))
+    b = Argument('b', Vec(SmallFixedBitVector(8)))
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    cond = block0.emit(Operation, '@gt', [n, MachineIntConstant(0)], Bool(), None, None)
+    block0.next = ConditionalGoto(cond, block1, block2)
+    block1.emit(Operation, 'zsomething', [], Unit(), None, None)
+    block1.next = Goto(block3)
+    block2.emit(Operation, 'zsomething_else', [], Unit(), None, None)
+    block2.next = Goto(block3)
+    p = block3.emit_phi([block1, block2], [a, b], Vec(SmallFixedBitVector(8)))
+    r = block3.emit(Operation, 'zfrom_bytes_le_specialized_i_o', [n, p], GenericBitVector(), None, None)
+    block3.next = Return(r)
+    graph = Graph('f', [n, a, b], block0)
+    optimize(graph, codegen)
+    ops = [op for op, _ in graph.iterblockops()]
+    calls = [op for op in ops if type(op) is Operation and op.name == 'zfrom_bytes_le_specialized_i_o']
+    assert calls == [r]

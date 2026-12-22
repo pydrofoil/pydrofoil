@@ -318,6 +318,16 @@ class __extend__(types.Real):
     def make_op_code_special_eq(self, ast, (sarg1, sarg2), argtyps, restyp):
         return "supportcode.eq_real(machine, %s, %s)" % (sarg1, sarg2)
 
+class __extend__(types.List):
+    def make_op_code_special_is_empty(self, ast, (sarg,), argtyps, restyp):
+        return "%s is None" % sarg
+
+    def make_op_code_special_hd(self, ast, (sarg,), argtyps, restyp):
+        return "%s.head" % sarg
+
+    def make_op_code_special_tl(self, ast, (sarg,), argtyps, restyp):
+        return "%s.tail" % sarg
+
 class __extend__(types.Vec):
     def make_op_code_special_vector_access_o_i(self, ast, sargs, argtyps, restyp):
         return "%s[%s]" % tuple(sargs)

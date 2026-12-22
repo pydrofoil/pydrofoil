@@ -342,3 +342,36 @@ fn zAESSubBytes(zop) {
   end;
 }
 """))
+
+
+def test_list_operations():
+    res = parser.parse(lexer.lex("""
+fn zf(zregs) {
+  jump @not(@is_empty(zregs)) goto 3 `1 43:2-43:6;
+  return = 1 `1;
+  end;
+  zz41 : %struct zregion `1 44:2-44:5;
+  zz41 = @hd(zregs) `1 44:2-44:5;
+  zz42 : %list(%struct zregion) `1 44:9-44:13;
+  zz42 = @tl(zregs) `1 44:9-44:13;
+  return = 2 `1;
+  end;
+}"""))
+    body = res.declarations[0].body
+    assert body[0].condition.args == [ListOperation("@is_empty", Var("zregs"))]
+    assert body[4].value == ListOperation("@hd", Var("zregs"))
+    assert body[6].value == ListOperation("@tl", Var("zregs"))
+    # the element type isn't a tuple
+    assert body[5].typ == ListType(StructType("zregion"))
+
+
+def test_string_escapes():
+    res = parser.parse(lexer.lex(r'''
+fn zf(zx) {
+  zz40 : %string `1;
+  zz40 = zconcat_str("a \"quoted\" word\n", "\\") `1;
+  return = zz40 `1;
+  end;
+}'''))
+    call = res.declarations[0].body[1]
+    assert [eval(arg.string) for arg in call.args] == ['a "quoted" word\n', '\\']

@@ -5,7 +5,8 @@ import threading
 import time
 
 PORT = 12345
-EXECUTABLE = os.path.join(os.path.dirname(__file__), "../../../../sail-riscv/test/riscv-tests/rv64ui-p-add.elf")
+# entry point 0x80000000, the first instruction is a jal to 0x8000004c
+EXECUTABLE = os.path.join(os.path.dirname(__file__), "../../../input/rv64ui-p-addi.elf")
 
 def start_server():
     start_gdb_server(EXECUTABLE, PORT)
@@ -24,7 +25,7 @@ def test_real_socket():
             clientsock.sendall(b"+$g#67")
             resp = clientsock.recv(4096)
             print("Test", resp)
-            assert resp[2:-3][32*16:32*16+16] == b"0010000000000000"
+            assert resp[2:-3][32*16:32*16+16] == b"0000008000000000"
 
             clientsock.sendall(b"+$s#73")
             resp = clientsock.recv(4096)
@@ -32,7 +33,7 @@ def test_real_socket():
 
             clientsock.sendall(b"+$g#67")
             resp = clientsock.recv(4096)
-            assert resp[2:-3][32*16:32*16+16] == b"0410000000000000"
+            assert resp[2:-3][32*16:32*16+16] == b"4c00008000000000"
         finally:
             clientsock.close()
     finally:

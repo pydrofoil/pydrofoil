@@ -301,7 +301,7 @@ class BlockMemory(MemBase):
         res = []
         for block_addr in self.blocks:
             block_offset = block_addr << self.ADDRESS_BITS_BLOCK
-            res.append(block_offset, block_offset + self.BLOCK_SIZE)
+            res.append((block_offset, block_offset + self.BLOCK_SIZE))
         return res
 
 class TaggedBlockMemory(BlockMemory):

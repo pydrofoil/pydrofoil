@@ -337,6 +337,10 @@ class Range(object):
 
     def make_le_const(self, const):
         if self.high is None or const < self.high:
+            if self.low is not None and const < self.low:
+                # contradiction, the code is unreachable. the old range is
+                # still correct
+                return self
             return Range(self.low, const)
         return self
 
@@ -355,6 +359,8 @@ class Range(object):
 
     def make_ge_const(self, const):
         if self.low is None or const > self.low:
+            if self.high is not None and const > self.high:
+                return self  # contradiction, see make_le_const
             return Range(const, self.high)
         return self
 
@@ -493,14 +499,74 @@ class AbstractInterpreter(object):
         ).display()
 
     def analyze(self):
+        if self.graph.has_loop:
+            self.backedges = set(ir.find_backedges(self.graph))
+            self.loop_headers = {to for from_, to in self.backedges}
+        else:
+            self.backedges = set()
+            self.loop_headers = set()
+        # the phis of loop headers start with a guessed range: their lowest
+        # value on entry to the loop, up to the maximum of their type (e.g. the
+        # counter of a foreach loop). after the analysis, every guess is
+        # checked against the values that come in over the backedges. if a
+        # guess was wrong, it's dropped and the analysis runs again.
+        self.rejected_guesses = set()
+        while 1:
+            self.values = {}
+            self.loop_phi_guesses = {}
+            self._analyze_once()
+            rejected = self._check_loop_phi_guesses()
+            if not rejected:
+                break
+            self.rejected_guesses.update(rejected)
+        if self._view:
+            import pdb
+
+            pdb.set_trace()
+
+        return self.values
+
+    def _check_loop_phi_guesses(self):
+        rejected = []
+        for op, (block, guess) in self.loop_phi_guesses.iteritems():
+            for prevblock, value in zip(op.prevblocks, op.prevvalues):
+                if (prevblock, block) not in self.backedges:
+                    continue
+                if prevblock not in self.values:
+                    continue  # unreachable
+                b = self._bounds(value, must_exist=False, block=prevblock)
+                if b is None or not guess.contains_range(b):
+                    rejected.append(op)
+                    break
+        return rejected
+
+    def _guess_loop_phi(self, block, op):
+        default = default_for_type(op.resolved_type)
+        if op in self.rejected_guesses or op.resolved_type not in INT_TYPES:
+            return default
+        low = None
+        for prevblock, value in zip(op.prevblocks, op.prevvalues):
+            if (prevblock, block) in self.backedges:
+                continue
+            b = self._bounds(value, must_exist=False, block=prevblock)
+            if b is None:
+                continue  # unreachable
+            if b.low is None:
+                return default
+            if low is None or b.low < low:
+                low = b.low
+        if low is None:
+            return default
+        guess = Range(low, default.high).intersect(default)
+        if guess is None or guess == default:
+            return default
+        self.loop_phi_guesses[op] = (block, guess)
+        return guess
+
+    def _analyze_once(self):
+        self.analyzed_blocks = set()
         startblock_values = self._init_argument_bounds()
         self.values[self.graph.startblock] = startblock_values
-        if self.graph.has_loop:
-            self.loop_headers = {
-                to for from_, to in ir.find_backedges(self.graph)
-            }
-        else:
-            self.loop_headers = set()
 
         for block in ir.topo_order_best_attempt(self.graph):
             self.current_block = block
@@ -509,13 +575,8 @@ class AbstractInterpreter(object):
                 continue
             self.current_values = self.values[block]
             self.analyze_block(block)
+            self.analyzed_blocks.add(block)
             self.analyze_link(block)
-        if self._view:
-            import pdb
-
-            pdb.set_trace()
-
-        return self.values
 
     def _init_argument_bounds(self):
         startblock_values = {}
@@ -553,6 +614,12 @@ class AbstractInterpreter(object):
         pass
 
     def _merge_values(self, values, nextblock):
+        if nextblock in getattr(self, "analyzed_blocks", ()):
+            # a backedge to a loop header. the header was analyzed already,
+            # with the values from outside the loop and the guesses for its
+            # phis. the values of the loop body must not end up in the
+            # header's values, they aren't available there
+            return
         if nextblock not in self.values:
             self.values[nextblock] = values.copy()
         else:
@@ -593,7 +660,7 @@ class AbstractInterpreter(object):
                 return index
             if op.resolved_type not in RELEVANT_TYPES:
                 continue
-            self.current_values[op] = default_for_type(op.resolved_type)
+            self.current_values[op] = self._guess_loop_phi(block, op)
         return index + 1
 
     def analyze_default(self, op):
@@ -610,6 +677,18 @@ class AbstractInterpreter(object):
         if op.resolved_type is types.Packed(types.GenericBitVector()):
             return BIT_VECTOR
         return None
+
+    def analyze_GlobalRead(self, op):
+        # the limits of the settings of a model are known
+        if self.codegen.config and op.resolved_type in INT_TYPES:
+            limits = self.codegen.config.limits.get(op.name)
+            if limits is not None:
+                res = Range(*limits).intersect(
+                    default_for_type(op.resolved_type)
+                )
+                if res is not None:
+                    return res
+        return self.analyze_default(op)
 
     def analyze_Operation(self, op):
         name = op.name.lstrip("@$")
@@ -714,6 +793,14 @@ class AbstractInterpreter(object):
                 return None
         if not must_exist:
             return block_values.get(op, None)
+        if (
+            self.graph is not None
+            and self.graph.has_loop
+            and op not in block_values
+        ):
+            # in a graph with loops, the order of the blocks can't always put
+            # the definition of a value before its uses
+            return default_for_type(op.resolved_type)
         return block_values[op]
 
     def _argbounds(self, op):
@@ -1247,6 +1334,17 @@ class IntOpOptimizer(ir.LocalOptimizer):
             arg0, (ir.IntConstant, ir.MachineIntConstant, ir.BooleanConstant)
         ):
             return ir.REMOVE
+        # a check that the type of the value already implies can't fail. (the
+        # ranges in self.current_values can't be used for this, they are the
+        # ones at the end of the block, so they include what the check itself
+        # established)
+        if arg0.resolved_type in INT_TYPES:
+            low = arg1.number if isinstance(arg1, ir.IntConstant) else None
+            high = arg2.number if isinstance(arg2, ir.IntConstant) else None
+            if Range(low, high).contains_range(
+                default_for_type(arg0.resolved_type)
+            ):
+                return ir.REMOVE
         if (
             arg0.resolved_type is types.Int()
             and isinstance(arg1, ir.IntConstant)
@@ -1260,8 +1358,6 @@ class IntOpOptimizer(ir.LocalOptimizer):
 
 
 def optimize_with_range_info(graph, codegen):
-    if graph.has_loop:  # TODO: this limitation can now be removed
-        return False
     if graph.has_more_than_n_blocks(1000):
         return False
     absinterp = AbstractInterpreter(graph, codegen)

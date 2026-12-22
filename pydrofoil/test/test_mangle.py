@@ -66,3 +66,7 @@ def test_something(x):
     for char in asciistring:
         assert 0 <= ord(char) < 128
     assert mangle.demangle(mangle.mangle(asciistring)) == asciistring
+
+def test_demangle_unmangled():
+    # Sail doesn't mangle the names of some functions it makes itself
+    assert mangle.demangle("execute_C_NOP_pure_core") == "execute_C_NOP_pure_core"

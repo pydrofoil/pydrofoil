@@ -1,0 +1,22 @@
+{
+    "base": {
+        "name": "test", // a comment
+        "offset": {"len": "xlen", "value": "0xffff_0000"},
+        "reset": {"len": "xlen", "value": "0b1000"},
+        "small_offset": -7,
+        "xlen": 64
+    },
+    "ext": {
+        "D": {"supported": true},
+        "V": {"support_level": "Full", "vlen_exp": 8}
+    },
+    "memory": {
+        "grain": 10,
+        "default_region": {"Some": {"len": 32, "value": "77"}},
+        "regions": [
+            {"base": {"len": 64, "value": "4096"}, "size": 4096, "writable": true, "access": "Integer"},
+            {"base": {"len": 64, "value": "0x4000"}, "size": 1, "writable": false, "access": "Full"},
+            {"base": {"len": 64, "value": "0x4000"}, "size": 2, "writable": true, "access": "Disabled"}
+        ]
+    }
+}

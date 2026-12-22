@@ -11,9 +11,10 @@ achieves fast performance by doing dynamic binary translation (aka just-in-time
 compilation) from RISC-V guest instructions into host machine instructions.
 It's built on top of the [RPython meta-jit
 compiler](https://www3.hhu.de/stups/downloads/pdf/BoCuFiRi09_246.pdf) and
-reuses all its optimizations, backends, etc. The emulator is complete enough to
-[boot](https://docs.pydrofoil.org/en/latest/using_pydrofoil.html#booting-linux-under-pydrofoil)
-(an old version of) Linux up to the login prompt.
+reuses all its optimizations, backends, etc. The emulator is based on
+sail-riscv 0.17.1 and is configured at startup with a JSON file, like
+sail-riscv's own emulator. It is complete enough to
+[boot](https://docs.pydrofoil.org/en/latest/riscv.html#booting-linux) Linux.
 
 It also contains an even more experimental emulator for Aarch64 version 9.4,
 based on the [Sail ARM ISA model](https://github.com/rems-project/sail-arm),

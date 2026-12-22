@@ -372,7 +372,9 @@ class SSABuilder(object):
                     self.variable_map[op.name] = value
                     continue
                 # weird special case for uint64c
-                if op.value is not None:
+                if op.value is not None and op.value.name == CONFIG_READ_NAME:
+                    ssaop = self._config_read(op.value, op.resolved_type)
+                elif op.value is not None:
                     args = self._get_args(op.value.args)
                     ssaop = Operation(
                         op.value.name,
@@ -389,6 +391,9 @@ class SSABuilder(object):
                         self.variable_map[op.name] = const
                         continue
                 self.variable_map[op.name] = self._addop(ssaop)
+            elif isinstance(op, parse.Operation) and op.name == CONFIG_READ_NAME:
+                ssaop = self._addop(self._config_read(op, op.resolved_type))
+                self._store(op.result, ssaop)
             elif isinstance(op, parse.Operation):
                 args = self._get_args(op.args)
                 if op.name == "$zinternal_vector_init":
@@ -545,6 +550,13 @@ class SSABuilder(object):
             else:
                 xxx
 
+    def _config_read(self, op, resolved_type):
+        """ The value of a setting can't change, reading it is the same as
+        reading a let. """
+        (arg,) = op.args
+        name = self.codegen.config.add_setting(eval(arg.string), resolved_type)
+        return GlobalRead(name, resolved_type)
+
     def _get_args(self, args):
         return [self._get_arg(arg) for arg in args]
 
@@ -629,8 +641,12 @@ class SSABuilder(object):
                                     )
                                 )
                             else:
-                                assert (
-                                    targettyp.typ is types.GenericBitVector()
+                                assert isinstance(
+                                    targettyp.typ,
+                                    (
+                                        type(types.GenericBitVector()),
+                                        types.BigFixedBitVector,
+                                    ),
                                 )
                                 arg = self._addop(Cast(arg, targettyp.typ))
                         castop = PackPackedField(arg)
@@ -662,6 +678,14 @@ class SSABuilder(object):
             return self._addop(ssaop)
         elif isinstance(parseval, parse.Slice):
             return self._build_slice(parseval)
+        elif isinstance(parseval, parse.ListOperation):
+            return self._addop(
+                Operation(
+                    parseval.name,
+                    [self._get_arg(parseval.expr)],
+                    parseval.resolved_type,
+                )
+            )
         elif isinstance(parseval, parse.RefOf):
             arg = self._get_arg(parseval.expr)
             assert isinstance(arg, GlobalRead)
@@ -813,11 +837,25 @@ def extract_global_value(graph, name):
     if name != lastop.name:
         return
     value = lastop.args[0]
-    if not isinstance(value, (StructConstruction, Constant)):
+    if isinstance(value, StructConstruction):
+        if not all(_can_copy_struct_arg(arg) for arg in value.args):
+            return
+    elif not isinstance(value, Constant):
         return
     return value
 
 
+def _can_copy_struct_arg(arg):
+    # needs to fit the cases in SSABuilder._get_arg
+    if isinstance(arg, Constant):
+        return True
+    return (
+        isinstance(arg, Cast)
+        or (isinstance(arg, Operation) and arg.name == INT_TO_INT64_NAME)
+    ) and isinstance(arg.args[0], Constant)
+
+
+CONFIG_READ_NAME = "$zconfig_read"
 INT_TO_INT64_NAME = "zz5izDzKz5i64"
 INT64_TO_INT_NAME = "zz5i64zDzKz5i"
 
@@ -1003,6 +1041,8 @@ class Graph(object):
         self.args = args
         self.startblock = startblock
         self.has_loop = has_loop
+        # for a specialized copy: the name of the function it was made from
+        self.specialized_from = None
 
     def __repr__(self):
         return "<Graph %s %s>" % (self.name, self.args)
@@ -1512,6 +1552,7 @@ def _bare_optimize(graph, codegen):
     res = merge_phi_blocks(graph, codegen) or res
     res = fix_union_check_switch(graph, codegen) or res
     res = localopt(graph, codegen, do_double_casts=False) or res
+    res = push_from_bytes_le_into_phis(graph, codegen) or res
     res = remove_empty_blocks(graph, codegen) or res
     res = swap_not(graph, codegen) or res
     res = optimize_with_range_info(graph, codegen) or res
@@ -1535,6 +1576,21 @@ def localopt(graph, codegen, do_double_casts=True):
     return LocalOptimizer(graph, codegen, do_double_casts).optimize()
 
 
+# functions of the Sail library that have no effects (when the types of their
+# arguments are right, which Sail guarantees)
+PURE_SAIL_LIBRARY_FUNCTIONS = {"zto_bytes_le", "zfrom_bytes_le"}
+
+
+def called_sail_function(codegen, name):
+    """ The name of the Sail function that an operation with this name calls,
+    or None. For specialized copies of a function, that's the name of the
+    original function. """
+    graph = getattr(codegen, "all_graph_by_name", {}).get(name)
+    if graph is None:
+        return None
+    return graph.specialized_from or graph.name
+
+
 @repeat
 def remove_dead(graph, codegen):
     def can_remove_op(op):
@@ -1545,6 +1601,12 @@ def remove_dead(graph, codegen):
         if op.name == "@eq":
             return True
         if op.is_union_creation():
+            return True
+        if (
+            type(op) is Operation
+            and called_sail_function(codegen, op.name)
+            in PURE_SAIL_LIBRARY_FUNCTIONS
+        ):
             return True
         return type(op) is Operation and builtin_is_pure(op.name, codegen)
 
@@ -1570,6 +1632,71 @@ def remove_dead(graph, codegen):
             changed = True
             block.operations[:] = operations
     return changed
+
+
+@repeat
+def push_from_bytes_le_into_phis(graph, codegen):
+    """ from_bytes_le(n, phi(a, b, ...)) -> phi(from_bytes_le(n, a), ...), so
+    that the round trip from_bytes_le(n, to_bytes_le(n, x)) becomes visible.
+    That happens when sail_mem_read is inlined into read_ram: the bytes come
+    from to_bytes_le, or are empty if the size is not positive. Only done if
+    the phi has no other use, if at least one of the values of the phi comes
+    from to_bytes_le with the same size, and if every previous block goes on
+    to this block only, so that no path does more work than before. """
+    uses = defaultdict(int)
+    for block in graph.iterblocks():
+        for op in block.operations:
+            for arg in op.getargs():
+                uses[arg] += 1
+        for arg in block.next.getargs():
+            uses[arg] += 1
+    replacements = {}
+    for block in graph.iterblocks():
+        for index, op in enumerate(block.operations):
+            if type(op) is not Operation or len(op.args) != 2:
+                continue
+            if called_sail_function(codegen, op.name) != "zfrom_bytes_le":
+                continue
+            n, phi = op.args
+            if not isinstance(phi, Phi) or phi not in block.operations:
+                continue
+            if uses[phi] != 1 or n in block.operations:
+                continue
+            # only if at least one of the copies folds away
+            if not any(
+                type(value) is Operation
+                and len(value.args) == 2
+                and value.args[0] is n
+                and called_sail_function(codegen, value.name) == "zto_bytes_le"
+                for value in phi.prevvalues
+            ):
+                continue
+            if not all(
+                isinstance(prevblock.next, Goto)
+                for prevblock in phi.prevblocks
+            ):
+                continue
+            newvalues = []
+            for prevblock, value in zip(phi.prevblocks, phi.prevvalues):
+                newop = Operation(
+                    op.name,
+                    [n, value],
+                    op.resolved_type,
+                    op.sourcepos,
+                    op.varname_hint,
+                )
+                prevblock.operations.append(newop)
+                newvalues.append(newop)
+            newphi = Phi(phi.prevblocks[:], newvalues, op.resolved_type)
+            block.operations[block.operations.index(phi)] = newphi
+            block.operations[index] = None
+            replacements[op] = newphi
+    if not replacements:
+        return False
+    for block in graph.iterblocks():
+        block.operations = [op for op in block.operations if op is not None]
+    graph.replace_ops(replacements)
+    return True
 
 
 @repeat
@@ -2421,6 +2548,9 @@ def shift_amount(num):
 
 
 class LocalOptimizer(BaseOptimizer):
+    # cache of _struct_construction_unaliased, made on first use
+    _unaliased_constructions = None
+
     def _should_fit_machine_int(self, op):
         anticipated = self.anticipated_casts.get(self.current_block, set())
         return (op, types.MachineInt()) in anticipated
@@ -2516,6 +2646,73 @@ class LocalOptimizer(BaseOptimizer):
                 self.newoperations.insert(0, phi)
                 return phi
 
+    def _optimize_from_bytes_le(self, op):
+        # from_bytes_le(n, to_bytes_le(n, x)) -> x. x has 8 * n bits, Sail's
+        # types guarantee that
+        if len(op.args) != 2:
+            return None
+        n, value = self._args(op)
+        if type(value) is not Operation or len(value.args) != 2:
+            return None
+        if called_sail_function(self.codegen, value.name) != "zto_bytes_le":
+            return None
+        m, x = [self._get_op_replacement(arg) for arg in value.args]
+        if not (
+            n is m
+            or isinstance(n, (MachineIntConstant, IntConstant))
+            and isinstance(m, (MachineIntConstant, IntConstant))
+            and n.number == m.number
+        ):
+            return None
+        if x.resolved_type is op.resolved_type:
+            return x
+        return self.newcast(x, op.resolved_type)
+
+    def _optimize_FieldAccess(self, op, block, index):
+        # reading a field of a struct that was constructed in this graph. a
+        # struct can change only by a FieldWrite to it, or to an alias of it.
+        # calls can't change it, structs are values in Sail
+        (arg,) = self._args(op)
+        if not isinstance(arg, StructConstruction):
+            return None
+        if not self._struct_construction_unaliased(arg):
+            return None
+        fieldindex = arg.resolved_type.names.index(op.name)
+        value = self._get_op_replacement(arg.args[fieldindex])
+        if value.resolved_type is not op.resolved_type:
+            return None
+        return value
+
+    def _struct_construction_unaliased(self, construction):
+        if self._unaliased_constructions is None:
+            self._unaliased_constructions = {}
+        cache = self._unaliased_constructions
+        res = cache.get(construction, None)
+        if res is not None:
+            return res
+        res = True
+        for block in self.graph.iterblocks():
+            for op in block.operations:
+                if op is None or construction not in op.getargs():
+                    continue
+                if isinstance(op, FieldAccess) and op.args[0] is construction:
+                    continue
+                if isinstance(op, StructCopy):
+                    continue
+                if type(op) is Operation and not op.is_union_creation():
+                    continue  # a call. (a union would be an alias)
+                res = False
+                break
+            if not res:
+                break
+            if construction in block.next.getargs() and not isinstance(
+                block.next, Return
+            ):
+                res = False
+                break
+        cache[construction] = res
+        return res
+
     def _optimize_Operation(self, op, block, index):
         if (
             op.name in self.codegen.method_graphs_by_name
@@ -2545,6 +2742,10 @@ class LocalOptimizer(BaseOptimizer):
                 op.varname_hint,
             )
         name = name.lstrip("$@")
+        if called_sail_function(self.codegen, op.name) == "zfrom_bytes_le":
+            res = self._optimize_from_bytes_le(op)
+            if res is not None:
+                return res
         meth = getattr(self, "optimize_%s" % name, None)
         if meth:
             try:
@@ -2956,10 +3157,37 @@ class LocalOptimizer(BaseOptimizer):
                 op.varname_hint,
             )
 
+        name = self._builtinname(arg0.name)
         if (
-            not isinstance(arg0, Operation)
-            or self._builtinname(arg0.name) != "int64_to_int"
+            arg0.name == "@add_o_i_wrapped_res"
+            and isinstance(arg0.args[0], Operation)
+            and arg0.args[0].name == "@shl_int_i_i_wrapped_res"
+            and isinstance(arg0.args[1], MachineIntConstant)
+            and isinstance(arg0.args[0].args[1], MachineIntConstant)
+            and 0 <= arg0.args[0].args[1].number < 64
+            and 0 <= arg0.args[1].number < 2 ** arg0.args[0].args[1].number
         ):
+            # int_to_int64((i << k) + c) with 0 <= c < 2 ** k, e.g. the index
+            # of the highest bit of a byte, 8 * i + 7. like for the anticipated
+            # casts, the cast means that the sum fits into a machine int. then
+            # i << k fits too: it's a multiple of 2 ** k, and so are the limits
+            # of machine ints
+            shlop = arg0.args[0]
+            shifted = self.newop(
+                "@shl_int_i_i_must_fit",
+                [shlop.args[0], shlop.args[1]],
+                types.MachineInt(),
+                shlop.sourcepos,
+                shlop.varname_hint,
+            )
+            return self.newop(
+                "@add_i_i_must_fit",
+                [shifted, arg0.args[1]],
+                types.MachineInt(),
+                op.sourcepos,
+                op.varname_hint,
+            )
+        if name != "int64_to_int":
             return
         return arg0.args[0]
 
@@ -3054,13 +3282,17 @@ class LocalOptimizer(BaseOptimizer):
 
     def _cmp_generic_optimization(self, op, arg0, arg1):
         assert arg0.resolved_type is arg1.resolved_type
-        if arg0.resolved_type is not types.MachineInt():
-            if (
-                isinstance(arg0, Operation)
-                and arg0.name == "@unsigned_bv_wrapped_res"
-                and isinstance(arg1, Operation)
-                and arg1.name == "@unsigned_bv_wrapped_res"
-            ):
+        if arg0.resolved_type is not types.MachineInt() and (
+            self._is_unsigned_bv64(arg0) or self._is_unsigned_bv64(arg1)
+        ):
+            # compare two unsigned 64 bit bitvectors, or one of them with a
+            # constant
+            try:
+                bvarg0 = self._extract_unsigned_bv64(arg0)
+                bvarg1 = self._extract_unsigned_bv64(arg1)
+            except NoMatchException:
+                pass
+            else:
                 newname = (
                     "@"
                     + self._builtinname(op.name).lstrip("@")
@@ -3068,7 +3300,7 @@ class LocalOptimizer(BaseOptimizer):
                 )
                 return self.newop(
                     newname,
-                    [arg0.args[0], arg1.args[0]],
+                    [bvarg0, bvarg1],
                     op.resolved_type,
                     op.sourcepos,
                     op.varname_hint,
@@ -3144,6 +3376,26 @@ class LocalOptimizer(BaseOptimizer):
                     op.sourcepos,
                     op.varname_hint,
                 )
+            if (
+                isinstance(arg0, Operation)
+                and arg0.name == "@add_o_i_wrapped_res"
+                and isinstance(arg1, Operation)
+                and arg1.name == "@add_unsigned_bv64_unsigned_bv64_wrapped_res"
+            ):
+                # unsigned(a) + b <= unsigned(c) + unsigned(d), e.g. the end of
+                # a memory access compared to the end of a memory region
+                try:
+                    bvarg = self._extract_unsigned_bv64(arg0.args[0])
+                except NoMatchException:
+                    pass
+                else:
+                    return self.newop(
+                        "@lteq_add4_unsigned_bv64_i",
+                        [bvarg, arg0.args[1]] + arg1.args,
+                        types.Bool(),
+                        op.sourcepos,
+                        op.varname_hint,
+                    )
             try:
                 arg0, arg1 = self._extract_machineint(
                     arg0
@@ -3867,6 +4119,14 @@ class LocalOptimizer(BaseOptimizer):
                 return self._make_int_to_int64(res)
         return res
 
+    def _is_unsigned_bv64(self, value):
+        return (
+            isinstance(value, Operation)
+            and value.name == "@unsigned_bv_wrapped_res"
+            and isinstance(value.args[1], MachineIntConstant)
+            and value.args[1].number == 64
+        )
+
     def _extract_unsigned_bv64(self, value):
         if (
             isinstance(value, Operation)
@@ -4331,6 +4591,22 @@ class LocalOptimizer(BaseOptimizer):
                     op.varname_hint,
                 )
             )
+
+    def optimize_tmod_int(self, op):
+        # e.g. alignment checks, unsigned(addr) % width
+        arg0, arg1 = self._args(op)
+        if not self._is_unsigned_bv64(arg0):
+            return None
+        arg1 = self._extract_machineint(arg1)
+        return self._make_int64_to_int(
+            self.newop(
+                "@tmod_unsigned_bv64_i",
+                [self._get_op_replacement(arg0.args[0]), arg1],
+                types.MachineInt(),
+                op.sourcepos,
+                op.varname_hint,
+            )
+        )
 
     def optimize_tdiv_int(self, op):
         arg0, arg1 = self._args(op)
@@ -4855,6 +5131,8 @@ class LocalOptimizer(BaseOptimizer):
         return UnitConstant.UNIT
 
     def optimize_instr_announce(self, op):
+        if getattr(self.codegen, "keep_instr_announce", False):
+            return None
         return UnitConstant.UNIT
 
     def optimize_packed_field_cast_smallfixedbitvector(self, op):
@@ -4888,7 +5166,9 @@ def inline(graph, codegen):
         while index < len(block.operations):
             op = block[index]
             if (
-                isinstance(op, Operation)
+                # not a subclass: the name of a FieldAccess is the field name,
+                # which can be the same as the name of a function
+                type(op) is Operation
                 and op.name in codegen.inlinable_functions
             ):
                 subgraph = codegen.inlinable_functions[op.name]
@@ -5010,8 +5290,12 @@ def should_inline(graph, model_specific_should_inline=None):
     ):
         return False
     for op, _ in graph.iterblockops():
-        if isinstance(op, Operation) and op.name == graph.name:
-            return False  # no recursive inlining
+        if isinstance(op, Operation) and (
+            op.name == graph.name or op.name == graph.specialized_from
+        ):
+            # no recursive inlining. a specialized copy calls the general
+            # function, which would be specialized to the copy again
+            return False
     number_ops = len([op for block in blocks for op in block.operations])
     return len(blocks) <= 4 and number_ops < 25
 

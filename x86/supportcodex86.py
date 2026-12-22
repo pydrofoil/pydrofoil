@@ -391,11 +391,13 @@ def _random64(machine):
     random = machine.g.random
     return (r_uint(random.genrand32()) << 32) | r_uint(random.genrand32())
 
+# externs that return a tuple return an RPython tuple, the generated code turns
+# it into the struct of the tuple
 def x86_rdrand64(machine, _):
-    return outx86.Struct_ztuplez3z5bv64_z5bv1(_random64(machine), r_uint(1))
+    return _random64(machine), r_uint(1)
 
 def x86_rdseed64(machine, _):
-    return outx86.Struct_ztuplez3z5bv64_z5bv1(_random64(machine), r_uint(1))
+    return _random64(machine), r_uint(1)
 
 def x86_rdmsr(machine, msr):
     touch_devices(machine)

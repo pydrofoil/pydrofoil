@@ -1874,9 +1874,45 @@ def test_with_loop():
     block3.next = Goto(block1, None)
     graph = Graph("zreverse_bits_in_byte", [zxs], block0, True)
     values = analyze(graph, fakecodegen)
-    assert values[block1][i2] == MACHINEINT
-    assert values[block3][i2] == Range(MININT, 7)
+    # the loop counter never gets smaller than its start value
+    assert values[block1][i2] == Range(0, MAXINT)
+    assert values[block3][i2] == Range(0, 7)
+    assert values[block3][i7] == Range(1, 8)
     assert values[block2][i2] == Range(8, MAXINT)
+    # values of the loop body don't come back into the loop header
+    assert i7 not in values[block1]
+
+
+def test_loop_counter_guess_rejected():
+    # i = 0; while i > -10: i = i - 1. the guess that i stays >= 0 is wrong
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    block3 = Block()
+    block0.next = Goto(block1, None)
+    i2 = block1.emit_phi(
+        [block0, block3], [MachineIntConstant(0), None], MachineInt()
+    )
+    i3 = block1.emit(
+        Operation, "@gt", [i2, MachineIntConstant(-10)], Bool(), None, None
+    )
+    block1.next = ConditionalGoto(i3, block3, block2, None)
+    block2.next = Return(i2, None)
+    i7 = block3.emit(
+        Operation,
+        "@isub",
+        [i2, MachineIntConstant(1)],
+        MachineInt(),
+        None,
+        None,
+    )
+    i2.prevvalues[1] = i7
+    block3.next = Goto(block1, None)
+    graph = Graph("zcount_down", [], block0, True)
+    values = analyze(graph, fakecodegen)
+    assert values[block1][i2] == MACHINEINT
+    assert values[block3][i2] == Range(-9, MAXINT)
+    assert values[block2][i2] == Range(MININT, -10)
 
 
 def test_pack_unpack():
@@ -2118,18 +2154,16 @@ i6 = block0.emit(Operation, 'plat_rom_size', [UnitConstant.UNIT], SmallFixedBitV
 i7 = block0.emit(Operation, '@lteq_unsigned64', [i3, zaddr], Bool(), '`31 86:13-86:37', 'zz437')
 block0.next = ConditionalGoto(i7, block1, block4, '`31 86:13-87:69')
 i8 = block1.emit(Comment, 'inlined z__id', [], Unit(), None, None)
-i9 = block1.emit(Operation, '@get_slice_int_i_i_i', [MachineIntConstant(64), zwidth, MachineIntConstant(0)], SmallFixedBitVector(64), None, None)
-i10 = block1.emit(Operation, '@lteq_add4_unsigned_bv64', [zaddr, i9, i3, i5], Bool(), '`31 87:13-87:69', 'zz438')
-block1.next = ConditionalGoto(i10, block2, block4, '`31 86:2-99:3')
+i9 = block1.emit(Operation, '@lteq_add4_unsigned_bv64_i', [zaddr, zwidth, i3, i5], Bool(), '`31 87:13-87:69', 'zz438')
+block1.next = ConditionalGoto(i9, block2, block4, '`31 86:2-99:3')
 block2.next = Goto(block3, None)
-i11 = block3.emit_phi([block7, block6, block2], [BooleanConstant.FALSE, BooleanConstant.TRUE, BooleanConstant.TRUE], Bool())
-block3.next = Return(i11, None)
-i12 = block4.emit(Operation, '@lteq_unsigned64', [i4, zaddr], Bool(), '`31 89:13-89:37', 'zz432')
-block4.next = ConditionalGoto(i12, block5, block7, '`31 89:13-90:69')
-i13 = block5.emit(Comment, 'inlined z__id', [], Unit(), None, None)
-i14 = block5.emit(Operation, '@get_slice_int_i_i_i', [MachineIntConstant(64), zwidth, MachineIntConstant(0)], SmallFixedBitVector(64), None, None)
-i15 = block5.emit(Operation, '@lteq_add4_unsigned_bv64', [zaddr, i14, i4, i6], Bool(), '`31 90:13-90:69', 'zz433')
-block5.next = ConditionalGoto(i15, block6, block7, '`31 89:7-99:3')
+i10 = block3.emit_phi([block7, block6, block2], [BooleanConstant.FALSE, BooleanConstant.TRUE, BooleanConstant.TRUE], Bool())
+block3.next = Return(i10, None)
+i11 = block4.emit(Operation, '@lteq_unsigned64', [i4, zaddr], Bool(), '`31 89:13-89:37', 'zz432')
+block4.next = ConditionalGoto(i11, block5, block7, '`31 89:13-90:69')
+i12 = block5.emit(Comment, 'inlined z__id', [], Unit(), None, None)
+i13 = block5.emit(Operation, '@lteq_add4_unsigned_bv64_i', [zaddr, zwidth, i4, i6], Bool(), '`31 90:13-90:69', 'zz433')
+block5.next = ConditionalGoto(i13, block6, block7, '`31 89:7-99:3')
 block6.next = Goto(block3, None)
 block7.next = Goto(block3, None)
 graph = Graph('zwithin_phys_mem_specialized_o_i', [zaddr, zwidth], block0)
@@ -2239,3 +2273,29 @@ def test_loop_bug():
     graph = Graph("zFloorPow2_specialized_i", [zx], block0, True)
     values = analyze(graph, fakecodegen)
     assert values[block3][i5].contains_range(Range(0, None))
+
+
+def test_remove_rangecheck_implied_by_range():
+    zn = Argument("zn", MachineInt())
+    block0 = Block()
+    block0.emit(
+        RangeCheck, "$rangecheck",
+        [zn, IntConstant(MININT), IntConstant(MAXINT), StringConstant("a")],
+        Unit(), None, None,
+    )
+    block0.emit(
+        RangeCheck, "$rangecheck",
+        [zn, IntConstant(0), IntConstant(10), StringConstant("b")],
+        Unit(), None, None,
+    )
+    block0.emit(
+        RangeCheck, "$rangecheck",
+        [zn, IntConstant(-5), UnitConstant.UNIT, StringConstant("c")],
+        Unit(), None, None,
+    )
+    block0.next = Return(zn, None)
+    graph = Graph("f", [zn], block0)
+    optimize_with_range_info(graph, fakecodegen)
+    # only the first check can't fail for every machine int
+    messages = [op.args[3].string for op in block0.operations]
+    assert messages == ["b", "c"]

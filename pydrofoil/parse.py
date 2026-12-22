@@ -50,8 +50,9 @@ addtok('PERCENTLIST', r'%list')
 addtok('BINBITVECTOR', r'0b[01]+')
 addtok('HEXBITVECTOR', r'0x[0-9a-fA-F]+')
 addtok('NUMBER', r'-?\d+')
+addtok('LISTOP', r'@(is_empty|hd|tl)(?=\()')
 addtok('NAME', r'[a-zA-Z_%@$][a-zA-Z_0-9]*')
-addtok('STRING', r'"[^"]*"')
+addtok('STRING', r'"([^"\\]|\\.)*"')
 addtok('ARROW', r'->')
 addtok('SOURCEPOS', r'`[^;]+')
 addtok('LPAREN', r'[(]')
@@ -186,6 +187,16 @@ class Abstract(Declaration):
         self.name = name
         self.definition = definition
         self.typ = typ
+
+class ConfigType(Declaration):
+    """ A type that is left open when generating the IR, its value comes from
+    the setting key of the configuration. """
+    resolved_type = None
+
+    def __init__(self, name, typ, key, sourcepos=None):
+        self.name = name
+        self.typ = typ
+        self.key = key
 
 class Register(Declaration):
     resolved_type = None
@@ -643,6 +654,21 @@ class Slice(Expression):
             self.resolved_type,
         )
 
+class ListOperation(Expression):
+    """ name is one of "@is_empty", "@hd", "@tl" """
+    def __init__(self, name, expr, resolved_type=None):
+        self.name = name
+        self.expr = expr
+        self.resolved_type = resolved_type
+
+    def find_used_vars(self):
+        return self.expr.find_used_vars()
+
+    def replace_var(self, var, expr):
+        return ListOperation(
+            self.name, self.expr.replace_var(var, expr), self.resolved_type
+        )
+
 class RefOf(Expression):
     def __init__(self, expr):
         self.expr = expr
@@ -794,8 +820,10 @@ def globalval(p):
     else:
         return GlobalVal(p[1].value, p[3].value, p[5])
 
-@pg.production('abstract : ABSTRACT NAME EQUAL STRING COLON type')
+@pg.production('abstract : ABSTRACT NAME EQUAL STRING COLON type | ABSTRACT NAME COLON type EQUAL STRING')
 def abstract(p):
+    if p[2].gettokentype() == "COLON":
+        return ConfigType(p[1].value, p[3], eval(p[5].value))
     return Abstract(p[1].value, p[3].value, p[5])
 
 counter = 0
@@ -972,6 +1000,10 @@ def slice_expr(p):
     assert p[0].value == "@slice"
     return Slice(p[7], int(p[4].value), int(p[9].value))
 
+@pg.production('expr : LISTOP LPAREN expr RPAREN')
+def list_expr(p):
+    return ListOperation(p[0].value, p[2])
+
 @pg.production('uint64c : NAME LPAREN NUMBER RPAREN')
 def uint64c(p):
     from pydrofoil import types
@@ -1063,7 +1095,10 @@ def structtype(p):
 
 @pg.production('listtype : PERCENTLIST simpletype')
 def listtype(p):
-    return ListType(p[1])
+    typ = p[1]
+    if isinstance(typ, TupleType) and len(typ.elements) == 1:
+        typ, = typ.elements # just parentheses: %list(%i)
+    return ListType(typ)
 
 @pg.production('functiontype : simpletype ARROW simpletype')
 def functiontype(p):

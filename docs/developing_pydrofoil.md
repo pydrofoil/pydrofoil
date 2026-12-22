@@ -9,38 +9,35 @@ To get started, you should clone the Pydrofoil repository:
 git clone https://github.com/pydrofoil/pydrofoil.git
 ```
 
-## Building Pydrofoil emulator binary
+## Building the emulator
 
-To build the Pydrofoil emulator binary you can run:
+To build the RISC-V emulator, run:
 
 ```
 make pydrofoil-riscv
 ```
 
-And for the rest of the story:
+[Building Pydrofoil](building_pydrofoil.md) lists what needs to be installed
+for that. The build has three steps:
 
-Pydrofoil uses three inputs:
-- A SAIL IR file that describes the RISC-V architecture, automatically generated
-  from the Sail model of RISC-V.
-- A checkout of the Pydrofoil repo, which contains source code in RPython to
-  build an emulator around the IR file.
-- A RPython tool chain that will compile the emulator code and produce an
-  executable.
+- Sail, with Pydrofoil's plugin in `jibplugin/`, turns the Sail model into
+  an intermediate representation (IR) of the model, a file that describes the
+  model in a simpler form. For RISC-V it also writes the JSON schema of the
+  model's configuration. The IR files aren't checked in, `make
+  regen-riscv-ir-files` rebuilds them after Sail, the plugin or the model
+  changed.
+- Pydrofoil reads the IR and generates RPython code from it, into
+  `riscv/generated/`.
+- The RPython toolchain translates the generated code, together with the
+  support code of Pydrofoil, into C, and compiles it into an executable with a
+  JIT compiler.
 
-If you modify the RISC-V description file, you must rebuild the emulator
-executable.
-
-There is a Makefile in the root of the repo that will rebuild the emulator:
-- Get a PyPy2.7 binary in order to run the RPython code
-- Get the RPython toolchain from https://github.com/mozillazg/pypy, which is a git mirror of the [upstream mercurial PyPy repo](https://foss.heptapod.net/pypy/pypy).
-- Build the emulator
-
-This is done via `make pydrofoil-riscv`. At the moment the Makefile and the
-build scripts officially support x86-64 Linux. But we have gotten reports that
-it also works on Mac OS, on Windows using WSL, and AArch64 Linux. It should be
-possible to get this to work on any platform [supported by
+The Makefile downloads a PyPy 2.7 binary to run the build, and the RPython
+toolchain, from the `pypy2` submodule. At the moment the Makefile officially
+supports x86-64 Linux. But we have gotten reports that it also works on
+macOS, on Windows using WSL, and AArch64 Linux.
+It should be possible to get this to work on any platform [supported by
 PyPy](https://www.pypy.org/features.html).
-
 
 ## Running unit tests
 
@@ -51,3 +48,7 @@ with:
 ```
 make pydrofoil-test
 ```
+
+This also runs the tests of the RISC-V support code, and those of the plugin
+for PyPy, without translating it. They need the IR of the RISC-V model, which
+make builds first if it doesn't exist yet.

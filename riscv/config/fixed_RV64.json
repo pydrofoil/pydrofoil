@@ -1,0 +1,30 @@
+{
+ "base": {
+  "xlen": 64,
+  "E": false,
+  "hpmcounter_width_bits": 64,
+  "hpmevent_width_bits": 56
+ },
+ "memory": {
+  "physaddr_bits": 56,
+  "asidlen": 16,
+  "vmidlen": 14
+ },
+ "extensions": {
+  "D": {
+   "supported": true
+  },
+  "H": {
+   "geilen": 63
+  },
+  "Smcsrind": {
+   "miselectlen": 12
+  },
+  "Sscsrind": {
+   "siselectlen": 12
+  },
+  "Sdtrig": {
+   "num_triggers": 8
+  }
+ }
+}

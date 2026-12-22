@@ -67,6 +67,10 @@ class TypeAttachingVisitor(parse.Visitor):
         typ = ast.resolved_type = self.visit(ast.typ)
         self.context.add_global_name(ast.name, typ)
 
+    def visit_ConfigType(self, ast):
+        typ = ast.resolved_type = self.visit(ast.typ)
+        self.context.add_global_name(ast.name, typ)
+
     def visit_Let(self, ast):
         typ = ast.resolved_type = self.visit(ast.typ)
         self.context.add_global_name(ast.name, typ)
@@ -233,6 +237,19 @@ class TypeAttachingVisitor(parse.Visitor):
             typ = types.SmallFixedBitVector(ast.width)
         else:
             typ = types.BigFixedBitVector(ast.width)
+        ast.resolved_type = typ
+        return typ
+
+    def visit_ListOperation(self, ast):
+        listtyp = self.visit(ast.expr)
+        assert isinstance(listtyp, types.List)
+        if ast.name == "@is_empty":
+            typ = types.Bool()
+        elif ast.name == "@hd":
+            typ = listtyp.typ
+        else:
+            assert ast.name == "@tl"
+            typ = listtyp
         ast.resolved_type = typ
         return typ
 

@@ -50,6 +50,7 @@ class Codegen(specialize.FixpointSpecializer):
         specialize.FixpointSpecializer.__init__(self, entrypoints=entrypoints)
         self.declarations = []
         self.runtimeinit = []
+        self.configinit = []
         self.code = []
         self.level = 0
         self.last_enum = 0
@@ -124,6 +125,13 @@ class Codegen(specialize.FixpointSpecializer):
         )
         self.add_global(
             "@lteq_add4_unsigned_bv64", "supportcode.lteq_add4_unsigned_bv64"
+        )
+        self.add_global(
+            "@lteq_add4_unsigned_bv64_i",
+            "supportcode.lteq_add4_unsigned_bv64_i",
+        )
+        self.add_global(
+            "@tmod_unsigned_bv64_i", "supportcode.tmod_unsigned_bv64_i"
         )
         self.add_global(
             "@sub_i_i_wrapped_res", "supportcode.sub_i_i_wrapped_res"
@@ -243,6 +251,8 @@ class Codegen(specialize.FixpointSpecializer):
         )
         self.add_global("@lt_unsigned64", "supportcode.lt_unsigned64")
         self.add_global("@lteq_unsigned64", "supportcode.lteq_unsigned64")
+        self.add_global("@gt_unsigned64", "supportcode.gt_unsigned64")
+        self.add_global("@sail_unsigned", "supportcode.sail_unsigned")
         self.add_global("@gteq_unsigned64", "supportcode.gteq_unsigned64")
         self.add_global(
             "@pack_smallfixedbitvector", "supportcode.pack_smallfixedbitvector"
@@ -279,6 +289,8 @@ class Codegen(specialize.FixpointSpecializer):
             should_inline if should_inline is not None else lambda name: None
         )
         self.let_values = {}
+        self.config = None  # set if the model has a runtime configuration
+        self.keep_instr_announce = False
         # (graphs, funcs, args, kwargs) to emit at the end
         self._all_graphs = []
         self._effect_infos = None
@@ -346,7 +358,11 @@ class Codegen(specialize.FixpointSpecializer):
         self.level = oldlevel
 
     def emit(self, line=""):
-        if self.level == 0 and line.startswith(("def ", "class ")):
+        if (
+            self.level == 0
+            and line.startswith(("def ", "class "))
+            and not (self.code and self.code[-1].startswith("@"))
+        ):
             self.code.append("")
         if not line.strip():
             self.code.append("")
@@ -377,6 +393,8 @@ class Codegen(specialize.FixpointSpecializer):
             "def let_init(machine):\n    "
             + "\n    ".join(self.runtimeinit or ["pass"])
         )
+        if self.config:
+            self.config.emit_code()
         res.append("\n".join(self.code))
         res.append("let_init(Machine)")
         return "\n\n".join(res)
@@ -599,7 +617,9 @@ class Codegen(specialize.FixpointSpecializer):
                 self.emit("return True")
             emit_pypy_typ = False
             if len(structtyp.names) == 1:  # for now
-                fieldtyp = structtyp.fieldtyps[structtyp.names[0]]
+                name = structtyp.names[0]
+                fieldtyp = structtyp.fieldtyps[name]
+                internalfieldtyp = structtyp.internalfieldtyps[name]
                 self.emit(
                     "_convert_from = staticmethod(%s)"
                     % fieldtyp.convert_from_pypy
@@ -610,17 +630,18 @@ class Codegen(specialize.FixpointSpecializer):
                 self.emit("@staticmethod")
                 with self.emit_indent("def convert_to_pypy(space, self):"):
                     self.emit(
-                        "return %s._convert_to(space, self.%s)"
-                        % (pyname, structtyp.names[0])
+                        "return %s._convert_to(space, %s)"
+                        % (pyname, internalfieldtyp.packed_field_read(
+                            "self.%s" % name))
                     )
                 self.emit("@staticmethod")
                 with self.emit_indent(
                     "def convert_from_pypy(space, w_value):"
                 ):
-                    self.emit(
-                        "return %s(%s._convert_from(space, w_value))"
-                        % (pyname, pyname)
-                    )
+                    value = "%s._convert_from(space, w_value)" % (pyname,)
+                    if isinstance(internalfieldtyp, types.Packed):
+                        value = fieldtyp.packed_field_pack(value)
+                    self.emit("return %s(%s)" % (pyname, value))
             elif structtyp.tuplestruct:
                 self.emit("@staticmethod")
                 with self.emit_indent("def convert_to_pypy(space, self):"):
@@ -692,8 +713,17 @@ def parse_and_make_code(
     promoted_registers=set(),
     should_inline=None,
     entrypoints=None,
+    config_schema=None,
+    fixed_config=None,
+    keep_instr_announce=False,
 ):
+    """ config_schema and fixed_config are only needed for models that have a
+    runtime configuration. They are strings with the JSON schema that Sail
+    generates for the model, and with the values that were already fixed when
+    the IR was generated. Calls of instr_announce are removed, unless
+    keep_instr_announce is true. """
     from pydrofoil.infer import infer
+    from pydrofoil.configcode import ConfigCodegen, uses_config
 
     t1 = time.time()
     ast = parse.parser.parse(parse.lexer.lex(s))
@@ -707,6 +737,9 @@ def parse_and_make_code(
         should_inline=should_inline,
         entrypoints=entrypoints,
     )
+    c.keep_instr_announce = keep_instr_announce
+    if uses_config(s, ast):
+        c.config = ConfigCodegen(c, ast, config_schema, fixed_config)
     with c.emit_code_type("declarations"):
         c.emit("from rpython.rlib import jit")
         c.emit("from rpython.rlib.rbigint import rbigint")
@@ -723,11 +756,14 @@ def parse_and_make_code(
         c.emit("    _all_type_names = []")
         c.emit("    _all_functions = []")
         c.emit("    l = Lets()")
-        c.emit("    def __init__(self):")
-        c.emit(
-            "        self.l  = Machine.l; func_zinitializze_registers(self, ())"
-        )
-        c.emit("        self.g = supportcode.Globals()")
+        if c.config:
+            c.config.emit_machine_init()
+        else:
+            c.emit("    def __init__(self):")
+            c.emit(
+                "        self.l  = Machine.l; func_zinitializze_registers(self, ())"
+            )
+            c.emit("        self.g = supportcode.Globals()")
         c.emit("UninitInt = bitvector.Integer.fromint(-0xfefee)")
     ast.make_code(c)
     return c.getcode()
@@ -825,29 +861,46 @@ class __extend__(parse.Enum):
                 codegen.last_enum += len(self.names) + 1  # gap of 1
                 codegen.add_named_type(self.name, self.pyname, typ, self)
                 typ.uninitialized_value = "-1"
+                # dicts instead of chains of comparisons: enums can have
+                # more variants than a JIT code can have constants
+                codegen.emit(
+                    "_names_to_values = {%s}"
+                    % ", ".join(
+                        "%r: %s" % (demangle(name), name)
+                        for name in self.names
+                    )
+                )
+                codegen.emit(
+                    "_values_to_names = {%s}"
+                    % ", ".join(
+                        "%s: %r" % (name, demangle(name))
+                        for name in self.names
+                    )
+                )
                 codegen.emit("@staticmethod")
+                codegen.emit("@jit.elidable")
                 with codegen.emit_indent("def convert_name_to_value(name):"):
-                    for name in self.names:
-                        with codegen.emit_indent(
-                            "if name == %r:" % name.lstrip("z")
-                        ):
-                            codegen.emit("return %s.%s" % (self.pyname, name))
-                    codegen.emit("raise ValueError")
+                    codegen.emit(
+                        "res = %s._names_to_values.get(name, -1)" % self.pyname
+                    )
+                    codegen.emit("if res == -1: raise ValueError")
+                    codegen.emit("return res")
                 codegen.emit("@staticmethod")
+                codegen.emit("@jit.elidable")
                 with codegen.emit_indent("def convert_value_to_name(value):"):
-                    for name in self.names:
-                        with codegen.emit_indent(
-                            "if value == %s.%s:" % (self.pyname, name)
-                        ):
-                            codegen.emit("return %r" % name.lstrip("z"))
-                    codegen.emit("raise ValueError")
+                    codegen.emit(
+                        "res = %s._values_to_names.get(value, None)"
+                        % self.pyname
+                    )
+                    codegen.emit("if res is None: raise ValueError")
+                    codegen.emit("return res")
                 typ.convert_to_pypy = (
                     "supportcode.generate_convert_to_pypy_enum(%s, %r)"
-                    % (self.pyname, self.name.lstrip("z"))
+                    % (self.pyname, demangle(self.name))
                 )
                 typ.convert_from_pypy = (
                     "supportcode.generate_convert_from_pypy_enum(%s, %r)"
-                    % (self.pyname, self.name.lstrip("z"))
+                    % (self.pyname, demangle(self.name))
                 )
 
 
@@ -1351,12 +1404,34 @@ class __extend__(parse.GlobalVal):
 
             if name == "cons":
                 funcname = self.resolved_type.restype.pyname
+            elif (
+                isinstance(typ.restype, types.Struct)
+                and typ.restype.tuplestruct
+            ):
+                funcname = self._make_tuple_wrapper(codegen, typ, funcname)
             codegen.add_global(self.name, funcname, typ, self)
             codegen.builtin_names[self.name] = name
         else:
             # a sail function, invent the name now
             pyname = "func_" + self.name
             codegen.add_global(self.name, pyname, typ, self)
+
+
+    def _make_tuple_wrapper(self, codegen, typ, funcname):
+        # the support code returns an RPython tuple, which the wrapper
+        # turns into an instance of the struct that sail uses for the tuple
+        pyname = "extern_" + self.name
+        args = ", ".join(["a%s" % i for i in range(len(typ.argument_list))])
+        restyp = typ.restype
+        structname = codegen.namedtypes[restyp.name].pyname
+        codegen.emit("@objectmodel.try_inline")
+        with codegen.emit_indent("def %s(machine, %s):" % (pyname, args)):
+            codegen.emit("res = %s(machine, %s)" % (funcname, args))
+            fields = ", ".join(
+                ["res[%s]" % i for i in range(len(restyp.names))]
+            )
+            codegen.emit("return %s(%s)" % (structname, fields))
+        return pyname
 
 
 class __extend__(parse.Abstract):
@@ -1446,9 +1521,9 @@ class __extend__(parse.Register):
         graph = construct_ir(self, codegen, singleblock=True)
 
         def emit_register(graph, codegen):
-            with codegen.emit_code_type("runtimeinit"), codegen.enter_scope(
-                self
-            ):
+            with codegen.emit_code_type(
+                init_code_type(self, codegen)
+            ), codegen.enter_scope(self):
                 emit_function_code(graph, self, codegen)
 
         codegen.add_graph(graph, emit_register)
@@ -1492,7 +1567,11 @@ def iterblockops(blocks):
 class __extend__(parse.Function):
     def make_code(self, codegen):
         from pydrofoil.ir import construct_ir, should_inline
-        from pydrofoil.specialize import Specializer, usefully_specializable
+        from pydrofoil.specialize import (
+            Specializer,
+            usefully_specializable,
+            enum_switch_arg_indexes,
+        )
         from pydrofoil.splitgraph import split_completely
 
         pyname = codegen.getname(self.name)
@@ -1534,8 +1613,12 @@ class __extend__(parse.Function):
         inlinable = should_inline(graph, codegen.should_inline)
         if inlinable:
             codegen.inlinable_functions[self.name] = graph
-        elif graph.has_more_than_n_blocks(150) and not (
-            graph.has_loop and usefully_specializable(graph)
+        elif (
+            graph.has_more_than_n_blocks(150)
+            and not (graph.has_loop and usefully_specializable(graph))
+            and not (
+                enum_switch_arg_indexes(graph) and usefully_specializable(graph)
+            )
         ):
             codegen.print_debug_msg("splitting", self.name)
             functyp = codegen.globalnames[self.name].typ
@@ -1557,6 +1640,11 @@ class __extend__(parse.Function):
 
     def emit_regular_function(self, graph, codegen, pyname):
         from pydrofoil.ir import Return
+
+        functyp = self.resolved_type
+        if graph.name != self.name:
+            # a part of a function that was split, it has its own arguments
+            functyp = codegen.globalnames[graph.name].typ
 
         with self._scope(codegen, pyname, actual_args=graph.args):
             emit_function_code(graph, self, codegen)
@@ -1581,7 +1669,7 @@ class __extend__(parse.Function):
                 pyname,
                 argument_converters,
                 result_converter,
-                repr(self.resolved_type),
+                repr(functyp),
             )
         )
         codegen.emit()
@@ -1838,11 +1926,32 @@ class __extend__(parse.Files):
         codegen.emit("# %s" % (self,))
 
 
+def init_code_type(ast, codegen):
+    """ Lets and the initial values of registers are usually computed during
+    translation. If they depend on the configuration, it needs to be done when a
+    machine is created. """
+    if codegen.config and codegen.config.depends_on_config(ast.name):
+        return "configinit"
+    return "runtimeinit"
+
+
+class __extend__(parse.ConfigType):
+    def make_code(self, codegen):
+        typ = self.typ.resolve_type(codegen)
+        name = codegen.config.add_setting(self.key, typ)
+        pyname = codegen.globalnames[name].pyname
+        codegen.add_global(self.name, pyname, typ, self)
+        codegen.config.copy_limits(name, self.name)
+
+
 class __extend__(parse.Let):
     def make_code(self, codegen):
         from pydrofoil.ir import construct_ir, extract_global_value
 
-        pyname = "machine.l.%s" % self.name
+        if codegen.config and codegen.config.depends_on_config(self.name):
+            pyname = codegen.config.add_let(self.name)
+        else:
+            pyname = "machine.l.%s" % self.name
         if isinstance(self.resolved_type, types.Struct):
             read_pyname = pyname + ".copy_into(machine)"
         else:
@@ -1854,7 +1963,9 @@ class __extend__(parse.Let):
             self,
             pyname,
         )
-        with codegen.emit_code_type("runtimeinit"), codegen.enter_scope(self):
+        with codegen.emit_code_type(
+            init_code_type(self, codegen)
+        ), codegen.enter_scope(self):
             codegen.emit(
                 " # let %s : %s"
                 % (

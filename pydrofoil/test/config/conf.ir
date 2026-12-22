@@ -1,0 +1,412 @@
+val zz5izDzKz5i64 = "%i->%i64" : (%i) ->  %i64
+
+val zz5i64zDzKz5i = "%i64->%i" : (%i64) ->  %i
+
+abstract zvlen_expz3abstract : %i64 = "ext.V.vlen_exp"
+
+union zoptionzIbzK {
+  zNonezIbzK: %unit,
+  zSomezIbzK: %bv
+}
+
+enum zlevel {
+  zDisabled,
+  zInteger,
+  zFull
+}
+
+struct zregion {
+  zaccess: %enum zlevel,
+  zbase: %bv64,
+  zsizze: %i,
+  zwritable: %bool
+}
+
+union zoptionzIElevelz5zK {
+  zNonezIElevelz5zK: %unit,
+  zSomezIElevelz5zK: %enum zlevel
+}
+
+union zexception {
+  z__dummy_exnz3: %unit
+}
+
+#mangled zSome zSomezIbzK
+
+#mangled zNone zNonezIbzK
+
+#mangled zSome zSomezIElevelz5zK
+
+#mangled zNone zNonezIElevelz5zK
+
+#mangled zoption zoptionzIbzK
+
+#mangled zoption zoptionzIElevelz5zK
+
+val zgteq_int = "gteq" : (%i, %i) ->  %bool
+
+val zlt_int = "lt" : (%i, %i) ->  %bool
+
+val zgt_int = "gt" : (%i, %i) ->  %bool
+
+val zundefined_bitvector = "undefined_bitvector" : (%i) ->  %bv
+
+val znot_bool = "not" : (%bool) ->  %bool
+
+val zand_bool = "and_bool" : (%bool, %bool) ->  %bool
+
+val zadd_atom = "add_int" : (%i, %i) ->  %i
+
+val zpow2 = "pow2" : (%i) ->  %i
+
+val zeq_bits = "eq_bits" : (%bv, %bv) ->  %bool
+
+val zbitvector_length = "length" : (%bv) ->  %i
+
+val zsail_zzero_extend = "zero_extend" : (%bv, %i) ->  %bv
+
+val zappend_64 = "append_64" : (%bv, %bv64) ->  %bv
+
+val zadd_bits = "add_bits" : (%bv, %bv) ->  %bv
+
+val zadd_bits_int = "add_bits_int" : (%bv, %i) ->  %bv
+
+val znot_vec = "not_bits" : (%bv) ->  %bv
+
+val zsail_zzeros = "zeros" : (%i) ->  %bv
+
+val zsail_ones : (%i) ->  %bv
+
+fn zsail_ones(zn) {
+  zz40 : %bv `0 396:24-396:46;
+  zz40 = zsail_zzeros(zn) `0 396:32-396:45;
+  return = znot_vec(zz40) `0 396:24-396:46;
+  end;
+}
+
+val zunsigned = "sail_unsigned" : (%bv) ->  %i
+
+let (zvlen_exp: %i64) {
+  zz40 : %i64 `1 20:15-20:31;
+  zz40 = zvlen_expz3abstract `1 20:15-20:31;
+  zvlen_exp = zz40 `1 20:4-20:12;
+}
+
+let (zvlen: %i64) {
+  zz40 : %i64 `1 21:11-21:23;
+  zz41 : %i `1 21:11-21:23;
+  zz41 = zz5i64zDzKz5i(zvlen_expz3abstract) `1 21:11-21:23;
+  zz42 : %i `1 21:11-21:23;
+  zz42 = zpow2(zz41) `1 21:11-21:23;
+  zz40 = zz5izDzKz5i64(zz42) `1 21:11-21:23;
+  zvlen = zz40 `1 21:4-21:8;
+}
+
+let (zsupport: %enum zlevel) {
+  zz40 : %enum zlevel `1 22:22-22:48;
+  zz40 = $zconfig_read("ext.V.support_level") `1 22:22-22:48;
+  zsupport = zz40 `1 22:4-22:11;
+}
+
+let (zgrain: %i64) {
+  zz40 : %i64 `1 23:27-23:46;
+  zz40 = $zconfig_read("memory.grain") `1 23:27-23:46;
+  zgrain = zz40 `1 23:4-23:9;
+}
+
+let (zname: %string) {
+  zz40 : %string `1 24:20-24:36;
+  zz40 = $zconfig_read("base.name") `1 24:20-24:36;
+  zname = zz40 `1 24:4-24:8;
+}
+
+let (zregions: %list(%struct zregion)) {
+  zz40 : %list(%struct zregion) `1 25:29-25:50;
+  zz40 = $zconfig_read("memory.regions") `1 25:29-25:50;
+  zregions = zz40 `1 25:4-25:11;
+}
+
+let (zdefault_region: %union zoptionzIbzK) {
+  zz40 : %union zoptionzIbzK `1 26:40-26:68;
+  zz40 = $zconfig_read("memory.default_region") `1 26:40-26:68;
+  zdefault_region = zz40 `1 26:4-26:18;
+}
+
+val zadd_offset : (%i) ->  %i
+
+fn zadd_offset(zx) {
+  zz40 : %i `1 29:25-29:61;
+  zz40 = $zconfig_read("base.small_offset") `1 29:30-29:54;
+  return = zadd_atom(zx, zz40) `1 29:25-29:61;
+  end;
+}
+
+let (zindirect: %i) {
+  zz40 : %i `1 32:21-32:36;
+  zz41 : %i `1 32:21-32:36;
+  zz41 = zz5i64zDzKz5i(100) `1 32:21-32:36;
+  zz40 = zadd_offset(zz41) `1 32:21-32:36;
+  zindirect = zz40 `1 32:4-32:12;
+}
+
+let (zfixed_value: %bv16) {
+  zz40 : %bv16 `1 35:29-35:35;
+  zz40 = 0x1234 `1 35:29-35:35;
+  zfixed_value = zz40 `1 35:4-35:15;
+}
+
+let (zoffset_sign: %bv8) {
+  zz40 : %bv8 `1 38:28-38:88;
+  zz41 : %bool `1 38:28-38:88;
+  zz42 : %i `1 38:31-38:68;
+  zz42 = $zconfig_read("base.small_offset") `1 38:32-38:56;
+  zz43 : %i `1 38:31-38:68;
+  zz43 = zz5i64zDzKz5i(0) `1 38:31-38:68;
+  zz41 = zgteq_int(zz42, zz43) `1 38:31-38:68;
+  jump zz41 goto 10 `1 38:28-38:88;
+  zz40 = 0xFF `1 38:84-38:88;
+  goto 11;
+  zz40 = 0x01 `1 38:74-38:78;
+  zoffset_sign = zz40 `1 38:4-38:15;
+}
+
+val zget_offset_sign : (%unit) ->  %bv8
+
+fn zget_offset_sign(z3zE52) {
+  return = zoffset_sign `1 41:29-41:40;
+  end;
+}
+
+register zPC : %bv64
+
+register zvr1 : %bv
+
+register zcount : %i {
+  zcount = zindirect `1 45:23-45:31;
+}
+
+val zfind_region : (%bv64, %list(%struct zregion)) ->  %union zoptionzIElevelz5zK
+
+fn zfind_region(zaddr, zregs) {
+  zz40 : %union zoptionzIElevelz5zK `1 48:35-54:1;
+  jump @not(@is_empty(zregs)) goto 4 `1 49:2-49:6;
+  zz40 = zNonezIElevelz5zK(()) `1 49:10-49:16;
+  goto 54;
+  zz41 : %struct zregion `1 50:2-50:5;
+  zz41 = @hd(zregs) `1 50:2-50:5;
+  zz42 : %list(%struct zregion) `1 50:9-50:13;
+  zz42 = @tl(zregs) `1 50:9-50:13;
+  zz43 : %bool `1 51:4-53:32;
+  zz44 : %bool `1 51:7-51:107;
+  zz45 : %i `1 51:7-51:43;
+  zz46 : %bv `1 51:7-51:21;
+  zz46 = zaddr `1 51:7-51:21;
+  zz45 = zunsigned(zz46) `1 51:7-51:21;
+  zz47 : %i `1 51:7-51:43;
+  zz48 : %bv64 `1 51:25-51:43;
+  zz48 = zz41.zbase `1 51:34-51:42;
+  zz49 : %bv `1 51:25-51:43;
+  zz49 = zz48 `1 51:25-51:43;
+  zz47 = zunsigned(zz49) `1 51:25-51:43;
+  zz44 = zgteq_int(zz45, zz47) `1 51:7-51:43;
+  zz410 : %bool `1 51:7-51:107;
+  jump zz44 goto 25 `1 51:7-51:107;
+  zz410 = false `1 51:7-51:107;
+  goto 47;
+  zz411 : %bool `1 51:46-51:107;
+  zz412 : %i `1 51:46-51:92;
+  zz413 : %bv `1 51:46-51:60;
+  zz413 = zaddr `1 51:46-51:60;
+  zz412 = zunsigned(zz413) `1 51:46-51:60;
+  zz414 : %i `1 51:46-51:92;
+  zz415 : %i `1 51:63-51:92;
+  zz416 : %bv64 `1 51:63-51:81;
+  zz416 = zz41.zbase `1 51:72-51:80;
+  zz417 : %bv `1 51:63-51:81;
+  zz417 = zz416 `1 51:63-51:81;
+  zz415 = zunsigned(zz417) `1 51:63-51:81;
+  zz418 : %i `1 51:63-51:92;
+  zz418 = zz41.zsizze `1 51:84-51:92;
+  zz414 = zadd_atom(zz415, zz418) `1 51:63-51:92;
+  zz411 = zlt_int(zz412, zz414) `1 51:46-51:92;
+  zz419 : %bool `1 51:46-51:107;
+  jump zz411 goto 45 `1 51:46-51:107;
+  zz419 = false `1 51:46-51:107;
+  goto 46;
+  zz419 = zz41.zwritable `1 51:95-51:107;
+  zz410 = zz419 `1 51:46-51:107;
+  zz43 = zz410 `1 51:7-51:107;
+  jump zz43 goto 51 `1 51:4-53:32;
+  zz40 = zfind_region(zaddr, zz42) `1 53:9-53:32;
+  goto 54;
+  zz420 : %enum zlevel `1 52:9-52:25;
+  zz420 = zz41.zaccess `1 52:14-52:24;
+  zz40 = zSomezIElevelz5zK(zz420) `1 52:9-52:25;
+  return = zz40 `1 48:35-54:1;
+  end;
+}
+
+val zstep : (%unit) ->  %bool
+
+fn zstep(z3zE36) {
+  zz40 : %i `1 58:7-58:13;
+  zz40 = zz5i64zDzKz5i(4) `1 58:7-58:13;
+  zz41 : %bv `1 58:7-58:13;
+  zz41 = zPC `1 58:7-58:13;
+  zz42 : %bv `1 58:7-58:13;
+  zz42 = zadd_bits_int(zz41, zz40) `1 58:7-58:13;
+  zPC = zz42 `1 58:7-58:13;
+  zz43 : %unit `1 58:2-58:13;
+  zz43 = () `1 58:2-58:13;
+  zz44 : %i `1 59:8-59:23;
+  zz44 = zz5i64zDzKz5i(zvlen) `1 59:8-59:23;
+  zvr1 = zsail_ones(zz44) `1 59:8-59:23;
+  zz45 : %unit `1 59:2-59:23;
+  zz45 = () `1 59:2-59:23;
+  zz46 : %bool `1 60:2-60:85;
+  zz46 = $zconfig_read("ext.D.supported") `1 60:6-60:28;
+  zz47 : %unit `1 60:2-60:85;
+  jump zz46 goto 20 `1 60:2-60:85;
+  zz47 = () `1 60:85-60:85;
+  goto 30;
+  zz48 : %bv64 `1 60:47-60:85;
+  zz48 = $zconfig_read("base.offset") `1 60:53-60:71;
+  zz49 : %bv `1 60:47-60:85;
+  zz49 = zPC `1 60:47-60:85;
+  zz410 : %bv `1 60:47-60:85;
+  zz410 = zz48 `1 60:47-60:85;
+  zz411 : %bv `1 60:47-60:85;
+  zz411 = zadd_bits(zz49, zz410) `1 60:47-60:85;
+  zPC = zz411 `1 60:47-60:85;
+  zz47 = () `1 60:42-60:85;
+  zz412 : %bv64 `1 61:2-63:42;
+  zz412 = $zconfig_read("base.reset") `1 61:27-61:44;
+  zz413 : %bool `1 62:2-63:42;
+  zz414 : %bool `1 62:20-62:62;
+  jump @neq(zFull, zsupport) goto 37 `1 62:36-62:40;
+  zz414 = true `1 62:44-62:48;
+  goto 38;
+  zz414 = false `1 62:55-62:60;
+  zz413 = zz414 `1 62:20-62:62;
+  zz415 : %bool `1 63:2-63:42;
+  jump zz413 goto 43 `1 63:2-63:42;
+  zz415 = false `1 63:2-63:42;
+  goto 61;
+  zz416 : %bool `1 63:9-63:42;
+  zz417 : %i `1 63:9-63:18;
+  zz417 = zz5i64zDzKz5i(3) `1 63:9-63:18;
+  zz418 : %i `1 63:9-63:18;
+  zz418 = zz5i64zDzKz5i(zgrain) `1 63:9-63:18;
+  zz416 = zgt_int(zz418, zz417) `1 63:9-63:18;
+  zz419 : %bool `1 63:9-63:42;
+  jump zz416 goto 53 `1 63:9-63:42;
+  zz419 = false `1 63:9-63:42;
+  goto 60;
+  zz420 : %bool `1 63:21-63:42;
+  zz421 : %bv `1 63:30-63:41;
+  zz421 = zPC `1 63:30-63:41;
+  zz422 : %bv `1 63:30-63:41;
+  zz422 = zz412 `1 63:30-63:41;
+  zz420 = zeq_bits(zz421, zz422) `1 63:30-63:41;
+  zz419 = znot_bool(zz420) `1 63:21-63:42;
+  zz415 = zz419 `1 63:9-63:42;
+  return = zz415 `1 63:2-63:42;
+  end;
+}
+
+val zget_default : (%unit) ->  %bv32
+
+fn zget_default(z3zE31) {
+  zz40 : %bv32 `1 67:25-67:107;
+  jump zdefault_region is zSomezIbzK goto 6 `1 67:48-67:55;
+  zz41 : %bv32 `1 67:53-67:54;
+  zz41 = zdefault_region as zSomezIbzK `1 67:53-67:54;
+  zz40 = zz41 `1 67:59-67:60;
+  goto 13;
+  zz42 : %i `1 67:72-67:105;
+  zz42 = zz5i64zDzKz5i(32) `1 67:72-67:105;
+  zz43 : %bv `1 67:72-67:105;
+  zz43 = zfixed_value `1 67:72-67:105;
+  zz44 : %bv `1 67:72-67:105;
+  zz44 = zsail_zzero_extend(zz43, zz42) `1 67:72-67:105;
+  zz40 = zz44 `1 67:72-67:105;
+  return = zz40 `1 67:25-67:107;
+  end;
+}
+
+val zget_grain_plus_one : (%unit) ->  %i
+
+fn zget_grain_plus_one(z3zE29) {
+  zz40 : %i `1 70:32-70:41;
+  zz40 = zz5i64zDzKz5i(1) `1 70:32-70:41;
+  zz41 : %i `1 70:32-70:41;
+  zz41 = zz5i64zDzKz5i(zgrain) `1 70:32-70:41;
+  return = zadd_atom(zz41, zz40) `1 70:32-70:41;
+  end;
+}
+
+val zregion_level : (%bv64) ->  %i
+
+fn zregion_level(zaddr) {
+  zz40 : %union zoptionzIElevelz5zK `1 73:30-78:1;
+  zz40 = zfind_region(zaddr, zregions) `1 73:36-73:62;
+  zz41 : %i `1 73:30-78:1;
+  jump zz40 is zNonezIElevelz5zK goto 8 `1 74:2-74:8;
+  zz42 : %i `1;
+  zz42 = zz5i64zDzKz5i(-1) `2;
+  zz41 = zz42 `3;
+  goto 23;
+  jump zz40 is zSomezIElevelz5zK goto 14 `1 75:2-75:16;
+  jump @neq(zDisabled, zz40 as zSomezIElevelz5zK) goto 14 `1 75:7-75:15;
+  zz43 : %i `1 75:20-75:21;
+  zz43 = zz5i64zDzKz5i(0) `1 75:20-75:21;
+  zz41 = zz43 `1 75:20-75:21;
+  goto 23;
+  jump zz40 is zSomezIElevelz5zK goto 20 `1 76:2-76:15;
+  jump @neq(zInteger, zz40 as zSomezIElevelz5zK) goto 20 `1 76:7-76:14;
+  zz44 : %i `1 76:19-76:20;
+  zz44 = zz5i64zDzKz5i(1) `1 76:19-76:20;
+  zz41 = zz44 `1 76:19-76:20;
+  goto 23;
+  zz45 : %i `1 77:16-77:17;
+  zz45 = zz5i64zDzKz5i(2) `1 77:16-77:17;
+  zz41 = zz45 `1 77:16-77:17;
+  return = zz41 `1 73:30-78:1;
+  end;
+}
+
+val zvr1_length : (%unit) ->  %i
+
+fn zvr1_length(z3zE19) {
+  return = zbitvector_length(zvr1) `1 81:24-81:35;
+  end;
+}
+
+val zget_count : (%unit) ->  %i
+
+fn zget_count(z3zE18) {
+  return = zcount `1 84:23-84:28;
+  end;
+}
+
+val zinitializze_registers : (%unit) ->  %unit
+
+fn zinitializze_registers(z3zE16) {
+  zPC = 0x0000000000000000 `4;
+  zz40 : %unit `5;
+  zz40 = () `6;
+  zz41 : %i64 `7;
+  zz42 : %i `8;
+  zz42 = zz5i64zDzKz5i(zvlen_expz3abstract) `9;
+  zz43 : %i `10;
+  zz43 = zpow2(zz42) `11;
+  zz41 = zz5izDzKz5i64(zz43) `12;
+  zz44 : %i `13;
+  zz44 = zz5i64zDzKz5i(zz41) `14;
+  zvr1 = zundefined_bitvector(zz44) `15;
+  return = () `16;
+  end;
+}
+
+files "/home/cfbolz/sailprojects/pydrofoil/sail/_opam/share/sail/lib/vector.sail" "conf.sail"
+

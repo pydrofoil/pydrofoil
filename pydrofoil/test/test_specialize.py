@@ -5,6 +5,7 @@ from pydrofoil.specialize import SpecializingOptimizer, FixpointSpecializer
 from pydrofoil.specialize import split_for_arg_constness
 
 class FakeCodeGen(FixpointSpecializer):
+    config = None
     def __init__(self):
         FixpointSpecializer.__init__(self)
         self.builtin_names = {"zz5izDzKz5i64": "int_to_int64", "zz5i64zDzKz5i": "int64_to_int"}
@@ -352,6 +353,40 @@ def test_results_bubble_up_problem():
     assert op.name == 'g_specialized_bv32__bv32'
     graphs = codegen.extract_needed_extra_graphs([fgraph])
     assert {g.name for g, _ in graphs} == {'g_specialized_bv32__bv32', 'h_specialized_bv32__bv32'}
+
+def test_specialized_recursive_function_not_inlinable():
+    # r is recursive. its specialization for bv32 calls the general r, which
+    # gets specialized to the same copy again. inlining it would never end
+    fa = Argument('fa', SmallFixedBitVector(32))
+    block0 = Block()
+    i0 = block0.emit(Cast, '$cast', [fa], GenericBitVector())
+    i1 = block0.emit(Operation, 'r', [i0], GenericBitVector())
+    block0.next = Return(i1, None)
+    fgraph = Graph('f', [fa], block0)
+
+    ra = Argument('ra', GenericBitVector())
+    block0 = Block()
+    block1 = Block()
+    block2 = Block()
+    i0 = block0.emit(Operation, 'cond', [], Bool())
+    block0.next = ConditionalGoto(i0, block1, block2)
+    block1.next = Return(ra, None)
+    i1 = block2.emit(Operation, 'r', [ra], GenericBitVector())
+    block2.next = Return(i1, None)
+    rgraph = Graph('r', [ra], block0)
+
+    codegen = FakeCodeGen()
+    codegen.should_inline = lambda x: None
+    rspec = Specializer(rgraph, codegen)
+    codegen.specialization_functions['r'] = rspec
+    codegen.schedule_graph_specialization(fgraph)
+    codegen.schedule_graph_specialization(rgraph)
+    codegen.specialize_all()
+    op, = fgraph.startblock.operations
+    assert op.name.startswith('r_specialized_bv32')
+    specgraph = codegen.inlinable_functions.get(op.name)
+    assert specgraph is None
+    assert codegen.all_graph_by_name[op.name].specialized_from == 'r'
 
 def test_inlinability_changes():
     ha = Argument('ha', Int())
@@ -757,3 +792,46 @@ def test_spec_bug():
     spec = Specializer(graph, codegen)
     key = ((MachineInt(), 64), (MachineInt(), None))
     res = spec._make_stub(key) # used to crash
+
+
+def test_specialize_enum_match():
+    # a match on an enum argument: each constant gets a specialization that
+    # contains only its own case, however many blocks the graph has
+    ext = Enum('zext', tuple('zE%s' % i for i in range(130)))
+    zx = Argument('zx', ext)
+    startblock = block = Block()
+    for i in range(130):
+        caseblock = Block()
+        nextblock = Block()
+        cond = block.emit(Operation, '@eq', [EnumConstant('zE%s' % i, ext), zx], Bool(), None, None)
+        block.next = ConditionalGoto(cond, caseblock, nextblock)
+        value = caseblock.emit(GlobalRead, 'zsupported%s' % i, [], Bool(), None, None)
+        caseblock.next = Return(value)
+        block = nextblock
+    block.next = Return(BooleanConstant.FALSE)
+    graph = Graph('supports', [zx], startblock)
+    assert graph.has_more_than_n_blocks(150)
+
+    assert usefully_specializable(graph)
+
+    fakecodegen = FakeCodeGen()
+    spec = Specializer(graph, fakecodegen)
+    fakecodegen.specialization_functions['supports'] = spec
+
+    block = Block()
+    calls = [block.emit(Operation, 'supports', [EnumConstant('zE%s' % i, ext)], Bool(), None, None)
+             for i in range(130)]
+    block.next = Return(calls[-1])
+    calling_graph = Graph("call_supports", [], block)
+    opt = SpecializingOptimizer(calling_graph, fakecodegen)
+    opt.optimize()
+    assert len(spec.cache) == 130  # more than the usual limit of 64 variants
+    from pydrofoil.mangle import demangle
+    names = [graph.name for (graph, _) in spec.cache.values()]
+    # like the names that makecode gives the plugin
+    demangled = [demangle("z" + name).replace("speciali\x8cd", "specialized")
+                 for name in names]
+    assert "supports_specialized_E7" in demangled
+    for (specialized_graph, _) in spec.cache.values():
+        light_simplify(specialized_graph, fakecodegen)
+        assert len(list(specialized_graph.iterblocks())) == 1
